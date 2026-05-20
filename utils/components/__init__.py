@@ -1,0 +1,2 @@
+"""Standalone frontend component helpers."""
+
