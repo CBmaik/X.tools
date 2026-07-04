@@ -1,0 +1,8 @@
+2026/05/28-05:54:11.245 4a58 Reusing MANIFEST C:\Users\dychenb\Desktop\ST\webengine\feishu\Local Storage\leveldb/MANIFEST-000001
+2026/05/28-05:54:11.252 4a58 Recovering log #41
+2026/05/28-05:54:11.257 4a58 Level-0 table #45: started
+2026/05/28-05:54:11.280 4a58 Level-0 table #45: 439613 bytes OK
+2026/05/28-05:54:11.286 4a58 Delete type=0 #41
+2026/05/28-05:55:11.300 242c Level-0 table #48: started
+2026/05/28-05:55:11.314 242c Level-0 table #48: 338462 bytes OK
+2026/05/28-05:55:11.316 242c Delete type=0 #46

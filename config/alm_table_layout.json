@@ -1,0 +1,165 @@
+{
+  "alm_result_table_column_widths": [
+    216,
+    155,
+    224,
+    60,
+    70,
+    119,
+    108,
+    104
+  ],
+  "updated_at": "2026-07-02T14:32:49",
+  "table_columns": {
+    "work_items": {
+      "order": [
+        "primary",
+        "project",
+        "rdm_project",
+        "sprint",
+        "assignee",
+        "priority",
+        "status",
+        "created",
+        "creator",
+        "manhour",
+        "deadline",
+        "updated",
+        "description",
+        "completed_item_appear_time"
+      ],
+      "hidden": [
+        "completed_item_appear_time",
+        "rdm_project"
+      ],
+      "widths_by_key": {
+        "primary": 256,
+        "project": 182,
+        "sprint": 126,
+        "assignee": 104,
+        "priority": 72,
+        "status": 78,
+        "created": 128,
+        "creator": 104,
+        "manhour": 110,
+        "deadline": 128,
+        "updated": 100,
+        "description": 100
+      }
+    },
+    "defects": {
+      "order": [
+        "primary",
+        "project",
+        "sprint",
+        "priority",
+        "status",
+        "defect_software_type",
+        "defect_level",
+        "defect_quality",
+        "defect_pending_regression_time",
+        "defect_regression_fail_stay_count",
+        "created",
+        "creator",
+        "assignee"
+      ],
+      "hidden": [],
+      "widths_by_key": {
+        "primary": 360,
+        "project": 300,
+        "sprint": 124,
+        "priority": 72,
+        "status": 78,
+        "defect_software_type": 120,
+        "defect_level": 88,
+        "defect_quality": 88,
+        "defect_pending_regression_time": 140,
+        "defect_regression_fail_stay_count": 120,
+        "created": 150,
+        "creator": 112,
+        "assignee": 170
+      }
+    },
+    "test_plans": {
+      "order": [
+        "primary",
+        "number",
+        "actual_step_stats",
+        "sub_tasks",
+        "assignee",
+        "project",
+        "sprint",
+        "priority",
+        "status",
+        "created",
+        "creator",
+        "deadline",
+        "updated",
+        "description"
+      ],
+      "hidden": [],
+      "widths_by_key": {
+        "primary": 210,
+        "number": 110,
+        "actual_step_stats": 112,
+        "sub_tasks": 105,
+        "assignee": 155,
+        "project": 158,
+        "sprint": 133,
+        "priority": 72,
+        "status": 78,
+        "created": 140,
+        "creator": 104,
+        "deadline": 128,
+        "updated": 100,
+        "description": 160
+      }
+    },
+    "test_cases": {
+      "order": [
+        "number",
+        "primary",
+        "assignee",
+        "priority",
+        "status",
+        "created",
+        "deadline"
+      ],
+      "hidden": [],
+      "widths_by_key": {
+        "number": 88,
+        "primary": 278,
+        "assignee": 120,
+        "priority": 72,
+        "status": 78,
+        "created": 140,
+        "deadline": 140
+      }
+    },
+    "test_plan_detail": {
+      "order": [
+        "number",
+        "primary",
+        "actual_step_stats",
+        "assignee",
+        "priority",
+        "status",
+        "creator",
+        "sub_tasks",
+        "deadline"
+      ],
+      "hidden": [],
+      "widths_by_key": {
+        "number": 88,
+        "primary": 320,
+        "actual_step_stats": 120,
+        "assignee": 120,
+        "priority": 80,
+        "status": 100,
+        "creator": 120,
+        "sub_tasks": 96,
+        "deadline": 140
+      }
+    }
+  }
+}

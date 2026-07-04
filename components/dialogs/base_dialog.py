@@ -56,38 +56,6 @@ class DialogMixin:
             y = screen_rect.y() + (screen_rect.height() - self.height()) // 2
             self.move(x, y)
 
-    def set_titlebar_color_black(self):
-        try:
-            import sys
-            if sys.platform != 'win32':
-                return
-
-            import ctypes
-            from ctypes import wintypes
-
-            DWMWA_CAPTION_COLOR = 35
-            dwmapi = ctypes.windll.dwmapi
-
-            dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
-            dwmapi.DwmSetWindowAttribute.argtypes = [
-                wintypes.HWND,
-                ctypes.c_uint,
-                ctypes.c_void_p,
-                ctypes.c_uint,
-            ]
-
-            hwnd = int(self.winId())
-            black_color = 0x00000000
-
-            dwmapi.DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CAPTION_COLOR,
-                ctypes.byref(ctypes.c_int(black_color)),
-                ctypes.sizeof(ctypes.c_int),
-            )
-        except Exception:
-            pass
-
     def _resolve_overlay_host(self) -> QWidget | None:
         widget = self.parentWidget()
         while widget is not None:
@@ -226,6 +194,8 @@ class ModalDialog(DialogMixin, QDialog):
         self._is_showing = False
         self._is_closing = False
         self._finish_code = None
+        # 蒙版挂在宿主窗口上；应用级模态会阻断对宿主的鼠标事件，导致蒙版 clicked 无效
+        self.setModal(False)
 
     def showEvent(self, event):
         if not self._is_showing:
@@ -434,16 +404,3 @@ class EnhancedDialogBase(DialogMixin, QDialog):
 
     def exec(self) -> int:
         return super().exec()
-
-    def set_content_widget(self, widget: QWidget):
-        if not self.layout():
-            layout = QVBoxLayout(self)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.setSpacing(0)
-
-        while self.layout().count():
-            item = self.layout().takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-
-        self.layout().addWidget(widget)

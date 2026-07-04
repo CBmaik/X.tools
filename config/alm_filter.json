@@ -1,0 +1,60 @@
+{
+  "members": [
+    {
+      "name": "系统软件测试",
+      "key": "",
+      "uuid": "BY8qzaBF",
+      "kind": "user_group"
+    }
+  ],
+  "statuses": [
+    "to_do",
+    "in_progress"
+  ],
+  "statuses_by_tab": {
+    "work_items": [
+      "to_do",
+      "in_progress"
+    ],
+    "defects": [
+      "to_do",
+      "in_progress",
+      "done"
+    ],
+    "test_plans": [
+      "to_do",
+      "in_progress",
+      "done"
+    ],
+    "test_cases": [
+      "to_do",
+      "in_progress",
+      "done"
+    ]
+  },
+  "created_start": "",
+  "created_end": "",
+  "created_dates_by_tab": {
+    "work_items": {
+      "start": "",
+      "end": ""
+    },
+    "defects": {
+      "start": "",
+      "end": ""
+    },
+    "test_plans": {
+      "start": "",
+      "end": ""
+    },
+    "test_cases": {
+      "start": "",
+      "end": ""
+    }
+  },
+  "panel_visible": true,
+  "skip_request_without_members": true,
+  "page_search": "",
+  "page_search_by_tab": {},
+  "updated_at": "2026-07-02T13:47:19"
+}

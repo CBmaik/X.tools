@@ -1,0 +1,67 @@
+{
+  "grid_columns": 3,
+  "card_min_height": 112,
+  "card_spacing": 12,
+  "metrics": [
+    {
+      "key": "bug_count",
+      "title": "缺陷数量",
+      "hint": "（个）",
+      "format": "integer",
+      "source": "defect_count"
+    },
+    {
+      "key": "defect_closed_loop_count",
+      "title": "完成缺陷闭环",
+      "hint": "（个）",
+      "format": "integer",
+      "source": "defect_count"
+    },
+    {
+      "key": "defect_unclosed_count",
+      "title": "未闭环缺陷",
+      "hint": "（个）",
+      "format": "integer",
+      "source": "defect_count"
+    },
+    {
+      "key": "severe_defect_rate",
+      "title": "严重缺陷率",
+      "hint": "（指标 < 5%）",
+      "format": "percent",
+      "source": "computed",
+      "threshold_hint": "< 5%"
+    },
+    {
+      "key": "regression_fail_rate",
+      "title": "回归不通过率",
+      "hint": "（指标 < 15%）",
+      "format": "percent",
+      "source": "computed",
+      "threshold_hint": "< 15%"
+    },
+    {
+      "key": "test_submit_delay_days",
+      "title": "提测延期",
+      "hint": "（天）",
+      "format": "days",
+      "source": "computed"
+    },
+    {
+      "key": "timely_fix_rate",
+      "title": "缺陷及时修复率",
+      "hint": "（指标 > 80%）",
+      "format": "percent",
+      "source": "computed",
+      "threshold_hint": "> 80%"
+    },
+    {
+      "key": "low_quality_defect_rate",
+      "title": "低质量缺陷率",
+      "hint": "（指标 < 15%）",
+      "format": "percent",
+      "source": "computed",
+      "threshold_hint": "< 15%"
+    }
+  ]
+}

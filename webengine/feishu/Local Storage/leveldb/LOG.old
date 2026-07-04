@@ -1,0 +1,63 @@
+2026/05/27-23:38:20.219 5ae0 Reusing MANIFEST C:\Users\dychenb\Desktop\ST\webengine\feishu\Local Storage\leveldb/MANIFEST-000001
+2026/05/27-23:38:20.228 5ae0 Recovering log #16
+2026/05/27-23:38:20.229 5ae0 Reusing old log C:\Users\dychenb\Desktop\ST\webengine\feishu\Local Storage\leveldb/000016.log 
+2026/05/27-23:39:20.235 5ae0 Level-0 table #20: started
+2026/05/27-23:39:20.243 5ae0 Level-0 table #20: 338621 bytes OK
+2026/05/27-23:39:20.245 5ae0 Delete type=0 #16
+2026/05/27-23:52:59.207 5ae0 Level-0 table #22: started
+2026/05/27-23:52:59.219 5ae0 Level-0 table #22: 364884 bytes OK
+2026/05/27-23:52:59.220 5ae0 Delete type=0 #19
+2026/05/28-00:00:39.649 5ae0 Level-0 table #24: started
+2026/05/28-00:00:39.661 5ae0 Level-0 table #24: 365172 bytes OK
+2026/05/28-00:00:39.663 5ae0 Delete type=0 #21
+2026/05/28-00:00:39.664 5ae0 Compacting 4@0 + 1@1 files
+2026/05/28-00:00:39.678 5ae0 Generated table #25@0: 97 keys, 482074 bytes
+2026/05/28-00:00:39.678 5ae0 Compacted 4@0 + 1@1 files => 482074 bytes
+2026/05/28-00:00:39.679 5ae0 compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/05/28-00:00:39.680 5ae0 Delete type=2 #15
+2026/05/28-00:00:39.680 5ae0 Delete type=2 #17
+2026/05/28-00:00:39.681 5ae0 Delete type=2 #20
+2026/05/28-00:00:39.681 5ae0 Delete type=2 #22
+2026/05/28-00:00:39.681 5ae0 Delete type=2 #24
+2026/05/28-00:14:23.057 5ae0 Level-0 table #27: started
+2026/05/28-00:14:23.066 5ae0 Level-0 table #27: 21653 bytes OK
+2026/05/28-00:14:23.068 5ae0 Delete type=0 #23
+2026/05/28-00:32:23.056 5ae0 Level-0 table #29: started
+2026/05/28-00:32:23.061 5ae0 Level-0 table #29: 21490 bytes OK
+2026/05/28-00:32:23.062 5ae0 Delete type=0 #26
+2026/05/28-00:50:23.058 5ae0 Level-0 table #31: started
+2026/05/28-00:50:23.062 5ae0 Level-0 table #31: 21519 bytes OK
+2026/05/28-00:50:23.064 5ae0 Delete type=0 #28
+2026/05/28-03:01:02.598 579c Level-0 table #33: started
+2026/05/28-03:04:02.666 579c Level-0 table #33: 21874 bytes OK
+2026/05/28-03:04:02.779 579c Delete type=0 #30
+2026/05/28-03:04:03.003 5ae0 Compacting 4@0 + 1@1 files
+2026/05/28-03:04:03.464 5ae0 Generated table #34@0: 97 keys, 482093 bytes
+2026/05/28-03:04:03.464 5ae0 Compacted 4@0 + 1@1 files => 482093 bytes
+2026/05/28-03:04:03.618 5ae0 compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/05/28-03:04:03.620 5ae0 Delete type=2 #25
+2026/05/28-03:04:03.621 5ae0 Delete type=2 #27
+2026/05/28-03:04:03.621 5ae0 Delete type=2 #29
+2026/05/28-03:04:03.622 5ae0 Delete type=2 #31
+2026/05/28-03:04:03.622 5ae0 Delete type=2 #33
+2026/05/28-05:09:16.080 5ae0 Level-0 table #36: started
+2026/05/28-05:09:16.090 5ae0 Level-0 table #36: 342414 bytes OK
+2026/05/28-05:09:16.092 5ae0 Delete type=0 #32
+2026/05/28-05:09:30.702 5ae0 Level-0 table #38: started
+2026/05/28-05:09:30.706 5ae0 Level-0 table #38: 27193 bytes OK
+2026/05/28-05:09:30.707 5ae0 Delete type=0 #35
+2026/05/28-05:24:20.414 5ae0 Level-0 table #40: started
+2026/05/28-05:24:20.424 5ae0 Level-0 table #40: 20498 bytes OK
+2026/05/28-05:24:20.425 5ae0 Delete type=0 #37
+2026/05/28-05:42:06.402 5ae0 Level-0 table #42: started
+2026/05/28-05:42:06.413 5ae0 Level-0 table #42: 21866 bytes OK
+2026/05/28-05:42:06.415 5ae0 Delete type=0 #39
+2026/05/28-05:42:06.416 5ae0 Compacting 4@0 + 1@1 files
+2026/05/28-05:42:06.428 5ae0 Generated table #43@0: 102 keys, 481335 bytes
+2026/05/28-05:42:06.428 5ae0 Compacted 4@0 + 1@1 files => 481335 bytes
+2026/05/28-05:42:06.428 5ae0 compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/05/28-05:42:06.429 5ae0 Delete type=2 #34
+2026/05/28-05:42:06.429 5ae0 Delete type=2 #36
+2026/05/28-05:42:06.429 5ae0 Delete type=2 #38
+2026/05/28-05:42:06.429 5ae0 Delete type=2 #40
+2026/05/28-05:42:06.429 5ae0 Delete type=2 #42

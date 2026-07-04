@@ -1,0 +1,14 @@
+config/deepseek_credentials.json
+config/alm_credentials.json
+config/alm_session.json
+__pycache__/
+*.pyc
+*.pyo
+.Python
+.build-venv/
+build/
+dist/
+*.spec
+logs/
+*.log
+.DS_Store

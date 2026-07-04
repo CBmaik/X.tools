@@ -1,0 +1,142 @@
+{
+  "project_uuid": "9EvYae8UAQkvYDX9",
+  "project_name": "ZTJR24001—集团统一综合能源管理软件平台",
+  "updated_at": "2026-07-03T08:41:09",
+  "sprint_uuid": "LC1c3ejp",
+  "sprint_name": "组件改造及服务拆分-V2.0.3",
+  "created_start": "2026-01-01",
+  "created_end": "",
+  "preview_sprint_uuids": [],
+  "preview_sprint_names": [],
+  "preview_chart_style": "line",
+  "preview_chart_styles": {
+    "bug_count": "donut",
+    "defect_closed_loop_count": "pie",
+    "low_quality_defect_rate": "bar",
+    "timely_fix_rate": "line",
+    "defect_unclosed_count": "donut",
+    "severe_defect_rate": "bar",
+    "regression_fail_rate": "bar",
+    "work_item_count": "bar",
+    "work_item_done_count": "line"
+  },
+  "visible_metric_keys": [
+    "bug_count",
+    "defect_closed_loop_count",
+    "defect_unclosed_count",
+    "severe_defect_rate",
+    "regression_fail_rate",
+    "test_submit_delay_days",
+    "timely_fix_rate",
+    "low_quality_defect_rate"
+  ],
+  "visible_metric_keys_by_page": {
+    "headers": [
+      "bug_count",
+      "defect_closed_loop_count",
+      "defect_unclosed_count",
+      "severe_defect_rate",
+      "regression_fail_rate",
+      "timely_fix_rate",
+      "low_quality_defect_rate"
+    ],
+    "email": [
+      "bug_count",
+      "defect_closed_loop_count",
+      "defect_unclosed_count",
+      "low_quality_defect_rate",
+      "severe_defect_rate",
+      "test_submit_delay_days",
+      "timely_fix_rate",
+      "regression_fail_rate"
+    ]
+  },
+  "preview_chart_layouts": {
+    "bug_count": {
+      "col_span": 1,
+      "min_height": 289,
+      "fixed_width": 477
+    },
+    "regression_fail_rate": {
+      "col_span": 1,
+      "min_height": 316,
+      "fixed_width": 473
+    },
+    "defect_closed_loop_count": {
+      "col_span": 1,
+      "min_height": 283,
+      "fixed_width": 477
+    },
+    "work_item_count": {
+      "col_span": 1,
+      "min_height": 468,
+      "fixed_width": 733
+    },
+    "defect_unclosed_count": {
+      "col_span": 1,
+      "min_height": 281,
+      "fixed_width": 471
+    },
+    "severe_defect_rate": {
+      "col_span": 1,
+      "min_height": 317,
+      "fixed_width": 469
+    },
+    "low_quality_defect_rate": {
+      "col_span": 1,
+      "min_height": 307,
+      "fixed_width": 470
+    },
+    "timely_fix_rate": {
+      "col_span": 1,
+      "min_height": 285,
+      "fixed_width": 469
+    }
+  },
+  "metric_order_by_page": {
+    "email": [
+      "bug_count",
+      "defect_closed_loop_count",
+      "defect_unclosed_count",
+      "low_quality_defect_rate",
+      "severe_defect_rate",
+      "test_submit_delay_days",
+      "timely_fix_rate",
+      "regression_fail_rate"
+    ],
+    "headers": [
+      "bug_count",
+      "defect_closed_loop_count",
+      "defect_unclosed_count",
+      "severe_defect_rate",
+      "regression_fail_rate",
+      "test_submit_delay_days",
+      "low_quality_defect_rate",
+      "timely_fix_rate"
+    ]
+  },
+  "work_item_members": [
+    {
+      "name": "嵌入式软件测试",
+      "key": "",
+      "uuid": "GqEg2pzv",
+      "kind": "user_group"
+    }
+  ],
+  "work_item_years": [
+    "2026"
+  ],
+  "work_item_months": [
+    "01",
+    "02",
+    "03",
+    "04",
+    "05"
+  ],
+  "defect_creator_uuids": [
+    "Spb8vtHo"
+  ],
+  "defect_creator_names": [
+    "陈波(1501931)"
+  ]
+}

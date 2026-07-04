@@ -6,6 +6,30 @@ from collections import deque
 from logging.handlers import RotatingFileHandler
 
 from utils.path_manager import global_path_manager
+from utils.text_limits import truncate_text
+
+
+_LOG_PREVIEW_MAX_CHARS = 4000
+
+
+class _SafeRotatingFileHandler(RotatingFileHandler):
+    """Windows 下日志被占用时轮转失败不应拖垮主进程。"""
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except PermissionError:
+            pass
+        except OSError:
+            pass
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            super().emit(record)
+        except PermissionError:
+            pass
+        except OSError:
+            pass
 
 
 _LOGGER_NAME = "st_frontend"
@@ -34,11 +58,12 @@ def _configure_logger() -> logging.Logger:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    file_handler = RotatingFileHandler(
+    file_handler = _SafeRotatingFileHandler(
         log_path,
         maxBytes=2 * 1024 * 1024,
         backupCount=5,
         encoding="utf-8",
+        delay=True,
     )
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(formatter)
@@ -50,20 +75,12 @@ def _configure_logger() -> logging.Logger:
 global_logger = _configure_logger()
 
 
-def debug_log(*args, **kwargs):
-    if not args:
-        return None
-    message = args[0]
-    extra = args[1:]
-    if extra:
-        global_logger.debug(message, *extra, **kwargs)
-    else:
-        global_logger.debug(message, **kwargs)
-    return None
-
-
 def get_log_file_path() -> str:
     return os.path.join(_ensure_log_directory(), _LOG_FILE_NAME)
+
+
+def log_preview_text(value: object, *, max_chars: int = _LOG_PREVIEW_MAX_CHARS) -> str:
+    return truncate_text(str(value or ""), max_chars)
 
 
 def read_recent_log_lines(limit: int = 200) -> list[str]:

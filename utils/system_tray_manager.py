@@ -4,8 +4,8 @@ import json
 import os
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QObject
-from PyQt6.QtGui import QCloseEvent, QIcon
+from PyQt6.QtCore import QObject, QSize, Qt
+from PyQt6.QtGui import QBrush, QCloseEvent, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 from components.common_menu import CommonMenu
@@ -17,6 +17,44 @@ if TYPE_CHECKING:
 TRAY_CONFIG_FILE = "tray.json"
 TRAY_CONFIG_KEY = "close_to_tray"
 DEFAULT_CLOSE_TO_TRAY = True
+
+_TRAY_STATUS_ONLINE_COLOR = QColor(72, 213, 151)
+_TRAY_STATUS_OFFLINE_COLOR = QColor(255, 107, 107)
+
+
+def _tray_icon_with_status_dot(base_icon: QIcon, *, online: bool) -> QIcon:
+    """在托盘图标右侧绘制在线/离线状态圆点。"""
+    sizes = base_icon.availableSizes()
+    if not sizes:
+        sizes = [QSize(16, 16), QSize(20, 20), QSize(24, 24), QSize(32, 32)]
+
+    dot_color = _TRAY_STATUS_ONLINE_COLOR if online else _TRAY_STATUS_OFFLINE_COLOR
+    result = QIcon()
+    for size in sizes:
+        side = max(size.width(), size.height())
+        pixmap = base_icon.pixmap(size)
+        if pixmap.isNull():
+            continue
+
+        composed = QPixmap(side, side)
+        composed.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(composed)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.drawPixmap(0, 0, pixmap)
+
+        dot_d = max(6, round(side * 0.42))
+        margin = max(0, round(side * 0.02))
+        x = side - dot_d - margin
+        y = (side - dot_d) // 2
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(dot_color))
+        painter.drawEllipse(x, y, dot_d, dot_d)
+        painter.end()
+
+        result.addPixmap(composed)
+    return result
 
 
 def _tray_config_path() -> str:
@@ -53,7 +91,8 @@ class SystemTrayManager(QObject):
         super().__init__(window)
         self._app = app
         self._window = window
-        self._icon = icon
+        self._base_icon = icon
+        self._alm_online_state: bool | None = None
         self._tray: QSystemTrayIcon | None = None
         self._close_to_tray = load_close_to_tray()
         self._force_quit = False
@@ -62,17 +101,42 @@ class SystemTrayManager(QObject):
 
     @property
     def is_available(self) -> bool:
-        return QSystemTrayIcon.isSystemTrayAvailable() and not self._icon.isNull()
+        return QSystemTrayIcon.isSystemTrayAvailable() and not self._base_icon.isNull()
 
     def install(self) -> None:
         if not self.is_available:
             return
 
-        self._tray = QSystemTrayIcon(self._icon, self._window)
-        self._tray.setToolTip(self._window.windowTitle())
+        self._tray = QSystemTrayIcon(self._base_icon, self._window)
+        self._tray.setToolTip(self._tray_tooltip())
         self._tray.setContextMenu(self._build_menu())
         self._tray.activated.connect(self._on_activated)
         self._tray.show()
+
+        online = getattr(self._window, "_alm_online_state", None)
+        if isinstance(online, bool):
+            self.set_alm_online_status(online)
+
+    def set_alm_online_status(self, online: bool) -> None:
+        """根据 ALM 在线/离线状态更新托盘图标（右侧绿点/红点）。"""
+        if self._alm_online_state == online:
+            return
+        self._alm_online_state = online
+        if self._tray is None or self._base_icon.isNull():
+            return
+
+        self._tray.setIcon(_tray_icon_with_status_dot(self._base_icon, online=online))
+        self._tray.setToolTip(self._tray_tooltip())
+
+    def _tray_tooltip(self) -> str:
+        title = self._window.windowTitle()
+        online = self._alm_online_state
+        if online is None:
+            online = getattr(self._window, "_alm_online_state", None)
+        if not isinstance(online, bool):
+            return title
+        status = "在线" if online else "离线"
+        return f"{title}\nALM：{status}"
 
     def handle_close_event(self, event: QCloseEvent) -> bool:
         """处理主窗口关闭。返回 True 表示已拦截（缩到托盘）。"""
@@ -94,9 +158,25 @@ class SystemTrayManager(QObject):
         self._window.showNormal()
         self._window.raise_()
         self._window.activateWindow()
+        icon = getattr(self._window, "ai_floating_icon", None)
+        if icon is not None:
+            if not icon.is_desktop_floating():
+                icon.show()
+            icon.clamp_in_parent()
+            icon.raise_()
+        if hasattr(self._window, "_relayout_xiaotai_popups"):
+            self._window._relayout_xiaotai_popups()
+        if getattr(self._window, "_alm_tray_poll_ui_dirty", False) and hasattr(
+            self._window, "_refresh_alm_ui_after_tray_poll"
+        ):
+            self._window._refresh_alm_ui_after_tray_poll()
 
     def hide_to_tray(self) -> None:
         self._window.hide()
+        icon = getattr(self._window, "ai_floating_icon", None)
+        if icon is not None and icon.is_desktop_floating():
+            icon.show()
+            icon.raise_()
         if self._tray is None:
             return
         if not self._shown_tray_hint:
@@ -110,6 +190,8 @@ class SystemTrayManager(QObject):
 
     def quit_application(self) -> None:
         self._force_quit = True
+        if hasattr(self._window, "_shutdown_runtime_resources"):
+            self._window._shutdown_runtime_resources()
         if self._tray is not None:
             self._tray.hide()
         self._app.quit()

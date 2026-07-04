@@ -1,0 +1,12 @@
+2026/05/28-05:54:11.483 4d2c Reusing MANIFEST C:\Users\dychenb\Desktop\ST\webengine\feishu\IndexedDB\https_chintsso.feishu.cn_0.indexeddb.leveldb/MANIFEST-000001
+2026/05/28-05:54:11.484 4d2c Recovering log #22
+2026/05/28-05:54:11.518 4d2c Reusing old log C:\Users\dychenb\Desktop\ST\webengine\feishu\IndexedDB\https_chintsso.feishu.cn_0.indexeddb.leveldb/000022.log 
+2026/05/28-05:54:19.006 242c Level-0 table #27: started
+2026/05/28-05:54:19.027 242c Level-0 table #27: 2509846 bytes OK
+2026/05/28-05:54:19.029 242c Delete type=0 #22
+2026/05/28-05:54:33.072 4d2c Compacting 1@1 + 1@2 files
+2026/05/28-05:54:33.113 4d2c Generated table #28@1: 4454 keys, 674308 bytes
+2026/05/28-05:54:33.113 4d2c Compacted 1@1 + 1@2 files => 674308 bytes
+2026/05/28-05:54:33.114 4d2c compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/05/28-05:54:33.115 4d2c Delete type=2 #24
+2026/05/28-05:54:33.116 4d2c Delete type=2 #27

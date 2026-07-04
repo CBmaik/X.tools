@@ -16,7 +16,6 @@ from .dialog_overlay import (
     parallel_fade_in,
     parallel_fade_out,
 )
-from .form_dialog import FormDialog
 
 __all__ = [
     'EnhancedDialogBase',
@@ -26,5 +25,4 @@ __all__ = [
     'dialog_overlay_controller',
     'parallel_fade_in',
     'parallel_fade_out',
-    'FormDialog',
 ]

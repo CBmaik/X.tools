@@ -14,11 +14,32 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from .alm_credentials_store import load_alm_credentials
-from .alm_request_worker import ALM_POST_BODY, ALM_POST_URL
-from .alm_session_store import derive_authorization_from_cookie, save_alm_session
+from .alm_request_worker import ALM_POST_URL, build_alm_task_request_body
+from utils.logger import global_logger
+from .alm_session_store import (
+    apply_oauth_token_response,
+    derive_authorization_from_cookie,
+    extract_cookie_value,
+    save_alm_session,
+    update_ones_lt_in_cookie,
+)
 
 
 ALM_LOGIN_URL = "https://alm.chint.com/project/"
+ALM_BASE_URL = "https://alm.chint.com/"
+ALM_IDENTITY_URL = "https://alm.chint.com/identity/"
+REFRESH_COOKIE_KEYS = (
+    "ones-rt",
+    "ones_rt",
+    "refresh_token",
+    "ones-refresh-token",
+    "ones_refresh_token",
+)
+ALM_COOKIE_URLS = (
+    ALM_BASE_URL,
+    ALM_LOGIN_URL,
+    ALM_IDENTITY_URL,
+)
 EDGE_USER_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Edge", "User Data")
 
 
@@ -88,6 +109,200 @@ def _serialize_cookie(cookies: list[dict[str, Any]]) -> str:
     return "; ".join(parts)
 
 
+def _capture_oauth_token_response(response, target: dict[str, Any]) -> None:
+    try:
+        url = str(getattr(response, "url", "") or "")
+        if "/identity/oauth/token" not in url:
+            return
+        if str(getattr(response.request, "method", "")).upper() != "POST":
+            return
+        if int(getattr(response, "status", 0) or 0) != 200:
+            return
+        payload = response.json()
+        if not isinstance(payload, dict):
+            return
+        if not str(payload.get("access_token", "")).strip():
+            return
+        target.clear()
+        target.update(payload)
+    except Exception:
+        return
+
+
+def _collect_alm_context_cookies(context) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for url in ALM_COOKIE_URLS:
+        try:
+            for cookie in context.cookies(url):
+                name = str(cookie.get("name", "")).strip()
+                if name:
+                    merged[name] = cookie
+        except Exception:
+            continue
+    return list(merged.values())
+
+
+def _extract_refresh_token_from_cookies(cookies: list[dict[str, Any]]) -> str:
+    for key in REFRESH_COOKIE_KEYS:
+        for cookie in cookies:
+            if str(cookie.get("name", "")).strip() != key:
+                continue
+            value = str(cookie.get("value", "")).strip()
+            if value:
+                return value
+    for cookie in cookies:
+        name = str(cookie.get("name", "")).strip().lower()
+        if "refresh" not in name:
+            continue
+        value = str(cookie.get("value", "")).strip()
+        if value:
+            return value
+    return ""
+
+
+def _extract_refresh_token_from_storage(page) -> str:
+    try:
+        token = page.evaluate(
+            """() => {
+                const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+                const pick = (value) => {
+                    const text = String(value || '').trim();
+                    return uuid.test(text) ? text : '';
+                };
+                const deepFind = (value, depth) => {
+                    if (depth <= 0 || value == null) return '';
+                    if (typeof value === 'string') return pick(value);
+                    if (Array.isArray(value)) {
+                        for (const item of value) {
+                            const found = deepFind(item, depth - 1);
+                            if (found) return found;
+                        }
+                        return '';
+                    }
+                    if (typeof value === 'object') {
+                        for (const field of ['refresh_token', 'refreshToken', 'rt']) {
+                            const candidate = pick(value[field]);
+                            if (candidate) return candidate;
+                        }
+                        for (const key of Object.keys(value)) {
+                            if (/refresh/i.test(key)) {
+                                const candidate = pick(value[key]);
+                                if (candidate) return candidate;
+                            }
+                        }
+                        for (const key of Object.keys(value)) {
+                            const found = deepFind(value[key], depth - 1);
+                            if (found) return found;
+                        }
+                    }
+                    return '';
+                };
+                const scanStore = (store) => {
+                    for (let i = 0; i < store.length; i += 1) {
+                        const key = store.key(i) || '';
+                        const raw = store.getItem(key) || '';
+                        if (/refresh/i.test(key)) {
+                            const direct = pick(raw);
+                            if (direct) return direct;
+                        }
+                        if (!/auth|token|session|oauth|ones/i.test(key)) {
+                            continue;
+                        }
+                        try {
+                            const parsed = JSON.parse(raw);
+                            const found = deepFind(parsed, 4);
+                            if (found) return found;
+                        } catch (err) {
+                            /* ignore */
+                        }
+                    }
+                    return '';
+                };
+                return scanStore(localStorage) || scanStore(sessionStorage) || '';
+            }"""
+        )
+    except Exception:
+        return ""
+    return str(token or "").strip()
+
+
+def _extract_refresh_token_from_browser(context, page, cookie_header: str) -> str:
+    for key in REFRESH_COOKIE_KEYS:
+        value = extract_cookie_value(cookie_header, key)
+        if value:
+            return value
+
+    cookies = _collect_alm_context_cookies(context)
+    token = _extract_refresh_token_from_cookies(cookies)
+    if token:
+        return token
+
+    return _extract_refresh_token_from_storage(page)
+
+
+def _force_alm_oauth_login(
+    context,
+    page,
+    username: str,
+    password: str,
+    oauth_token_payload: dict[str, Any],
+    *,
+    wait_seconds: int = 20,
+) -> None:
+    try:
+        context.clear_cookies()
+    except Exception:
+        pass
+
+    try:
+        page.goto(ALM_LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+    except PlaywrightTimeoutError:
+        pass
+
+    deadline = time.time() + max(5, int(wait_seconds))
+    login_submitted = False
+    while time.time() < deadline:
+        if oauth_token_payload:
+            return
+        if not login_submitted:
+            try:
+                login_submitted = _login_with_saved_credentials(page, username, password)
+            except Exception:
+                login_submitted = False
+        time.sleep(1)
+
+
+def _persist_browser_session(
+    *,
+    profile_dir: str,
+    best_cookie: str,
+    best_authorization: str,
+    oauth_token_payload: dict[str, Any],
+    refresh_token: str,
+) -> None:
+    source = f"browser:{profile_dir}"
+    if oauth_token_payload:
+        access_token = str(oauth_token_payload.get("access_token", "")).strip()
+        merged_cookie = (
+            update_ones_lt_in_cookie(best_cookie, access_token)
+            if access_token
+            else best_cookie
+        )
+        if merged_cookie:
+            save_alm_session(cookie=merged_cookie)
+        apply_oauth_token_response(oauth_token_payload, source=source)
+        return
+
+    save_kwargs: dict[str, Any] = {
+        "cookie": best_cookie,
+        "authorization": best_authorization or None,
+        "source": source,
+    }
+    if refresh_token:
+        save_kwargs["refresh_token"] = refresh_token
+    save_alm_session(**save_kwargs)
+
+
 def _build_validation_result(status: int, response_text: str, cookie_header: str, authorization: str | None, profile_dir: str) -> dict[str, str]:
     result = {
         "status": str(status),
@@ -102,95 +317,8 @@ def _build_validation_result(status: int, response_text: str, cookie_header: str
     return result
 
 
-def _clone_edge_profile(profile_dir: str) -> str:
-    source_root = Path(EDGE_USER_DATA_DIR)
-    if not source_root.exists():
-        raise RuntimeError("未找到 Edge 用户目录。")
-
-    source_profile = source_root / profile_dir
-    if not source_profile.exists():
-        raise RuntimeError(f"未找到 Edge 配置文件夹：{profile_dir}")
-
-    temp_root = Path(tempfile.mkdtemp(prefix=f"alm-edge-{profile_dir.replace(' ', '_')}-"))
-    shutil.copy2(source_root / "Local State", temp_root / "Local State")
-
-    skip_names = {
-        "cache",
-        "code cache",
-        "gpucache",
-        "dawngraphitecache",
-        "dawnwebgpucache",
-        "crashpad",
-        "sessions",
-        "session storage",
-        "local storage",
-        "indexeddb",
-        "webstorage",
-        "shared_proto_db",
-        "file system",
-        "service worker",
-        "sync data",
-        "sync extension settings",
-        "platform notifications",
-        "safe browsing network",
-        "edgepushstoragewithwinrt",
-        "edgecoupons",
-        "extension state",
-        "site characteristics database",
-        "browsermetrics",
-        "provenancedata",
-        "provenancedatatensors",
-        "provenancedataallowlist",
-        "origintrials",
-        "autofill",
-        "ad blocking",
-        "visualcompanion",
-        "edge shopping",
-        "edge wallet",
-        "edgelanguagedetectionmodel",
-        "edge cloud config",
-        "edge notifications",
-        "component_crx_cache",
-        "firstpartysetspreloaded",
-        "meipreload",
-        "hyphen-data",
-        "speech recognition",
-        "typosquatting",
-        "trust protection lists",
-        "trusttokentokencommitments",
-    }
-
-    def _should_skip(name: str) -> bool:
-        lower = name.lower()
-        return (
-            lower in skip_names
-            or lower.startswith("cache")
-            or lower.startswith("temp")
-            or lower.startswith("singleton")
-            or lower.startswith("lock")
-            or lower.startswith("session_")
-            or lower.startswith("tabs_")
-            or lower.startswith("data_")
-            or lower.startswith("index")
-        )
-
-    target_profile = temp_root / profile_dir
-    for root, dirs, files in os.walk(source_profile):
-        rel_root = Path(root).relative_to(source_profile)
-        destination_root = target_profile / rel_root
-        destination_root.mkdir(parents=True, exist_ok=True)
-
-        dirs[:] = [name for name in dirs if not _should_skip(name)]
-        for file_name in files:
-            if _should_skip(file_name):
-                continue
-            source_file = Path(root) / file_name
-            destination_file = destination_root / file_name
-            try:
-                shutil.copy2(source_file, destination_file)
-            except OSError:
-                continue
-    return str(temp_root)
+def _create_edge_auth_profile(profile_dir: str) -> str:
+    return tempfile.mkdtemp(prefix=f"alm-edge-auth-{profile_dir.replace(' ', '_')}-")
 
 
 def _keep_single_page(context, page_url: str = ALM_LOGIN_URL):
@@ -208,6 +336,21 @@ def _keep_single_page(context, page_url: str = ALM_LOGIN_URL):
     return active_page
 
 
+def _install_single_page_guard(context, active_page) -> None:
+    def close_extra_page(page) -> None:
+        if page is active_page:
+            return
+        try:
+            page.close()
+        except Exception:
+            pass
+
+    try:
+        context.on("page", close_extra_page)
+    except Exception:
+        pass
+
+
 def _load_login_credentials() -> tuple[str, str]:
     credentials = load_alm_credentials()
     username = str(credentials.get("username", "")).strip()
@@ -217,16 +360,32 @@ def _load_login_credentials() -> tuple[str, str]:
     return username, password
 
 
-def _first_available_locator(locators):
+def _first_available_locator(locators, visible_timeout: int = 1000):
     for locator in locators:
         try:
             if locator.count() > 0:
                 candidate = locator.first
-                candidate.wait_for(state="visible", timeout=1000)
+                candidate.wait_for(state="visible", timeout=visible_timeout)
                 return candidate
         except Exception:
             continue
     return None
+
+
+def _fill_input(locator, value: str) -> bool:
+    try:
+        locator.click(timeout=3000)
+        locator.fill(value, timeout=5000)
+        try:
+            if locator.input_value(timeout=1000) == value:
+                return True
+        except Exception:
+            pass
+        locator.press("Control+A", timeout=1000)
+        locator.type(value, timeout=5000)
+        return True
+    except Exception:
+        return False
 
 
 def _login_with_saved_credentials(page, username: str, password: str) -> bool:
@@ -252,12 +411,10 @@ def _login_with_saved_credentials(page, username: str, password: str) -> bool:
         ]
     )
     if username_locator is not None:
-        try:
-            username_locator.fill(username, timeout=5000)
-        except Exception:
-            pass
+        _fill_input(username_locator, username)
 
-    password_locator.fill(password, timeout=5000)
+    if not _fill_input(password_locator, password):
+        return False
 
     submit_locator = _first_available_locator(
         [
@@ -279,20 +436,28 @@ class AlmBrowserAuthSignals(QObject):
 
 
 class AlmBrowserAuthTask(QRunnable):
-    def __init__(self, timeout_seconds: int = 120):
+    def __init__(self, timeout_seconds: int = 120, *, headless: bool = True):
         super().__init__()
         self.timeout_seconds = max(10, int(timeout_seconds))
+        self.headless = bool(headless)
         self.signals = AlmBrowserAuthSignals()
 
     def run(self) -> None:
         try:
-            result = refresh_alm_session_via_browser(self.timeout_seconds)
+            result = refresh_alm_session_via_browser(
+                self.timeout_seconds,
+                headless=self.headless,
+            )
             self.signals.finished.emit(result)
         except Exception as exc:
             self.signals.error.emit(str(exc))
 
 
-def refresh_alm_session_via_browser(timeout_seconds: int = 120) -> dict[str, str]:
+def refresh_alm_session_via_browser(
+    timeout_seconds: int = 120,
+    *,
+    headless: bool = True,
+) -> dict[str, str]:
     edge_executable = find_edge_executable()
     if not edge_executable:
         raise RuntimeError("未找到 Microsoft Edge 可执行文件。")
@@ -307,12 +472,19 @@ def refresh_alm_session_via_browser(timeout_seconds: int = 120) -> dict[str, str
         for profile_dir in profile_dirs:
             cloned_user_data_dir: str | None = None
             try:
-                cloned_user_data_dir = _clone_edge_profile(profile_dir)
+                cloned_user_data_dir = _create_edge_auth_profile(profile_dir)
                 context = playwright.chromium.launch_persistent_context(
                     user_data_dir=cloned_user_data_dir,
                     executable_path=edge_executable,
-                    headless=False,
+                    headless=bool(headless),
                     locale="zh-CN",
+                    args=[
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--disable-session-crashed-bubble",
+                        "--disable-restore-session-state",
+                        "--disable-features=msEdgeWelcomePage,msEdgeOnRampFRE,msEdgeFirstRunExperience",
+                    ],
                 )
             except Exception as exc:
                 if cloned_user_data_dir and os.path.exists(cloned_user_data_dir):
@@ -321,27 +493,40 @@ def refresh_alm_session_via_browser(timeout_seconds: int = 120) -> dict[str, str
                 continue
 
             try:
+                oauth_token_payload: dict[str, Any] = {}
+
+                def _on_oauth_response(response) -> None:
+                    _capture_oauth_token_response(response, oauth_token_payload)
+
+                context.on("response", _on_oauth_response)
+
                 page = _keep_single_page(context, ALM_LOGIN_URL)
+                _install_single_page_guard(context, page)
                 try:
                     page.wait_for_load_state("domcontentloaded", timeout=15000)
                 except PlaywrightTimeoutError:
                     pass
-                page.bring_to_front()
-                try:
-                    page.wait_for_selector("input[type='password']", timeout=15000)
-                except PlaywrightTimeoutError:
-                    pass
-                _login_with_saved_credentials(page, username, password)
 
                 deadline = time.time() + timeout_seconds
+                last_login_attempt = 0.0
                 best_cookie = ""
                 best_authorization = ""
-                best_cookie_count = 0
                 last_preview = ""
+                forced_oauth_retry = False
 
                 while time.time() < deadline:
-                    cookies = context.cookies([ALM_LOGIN_URL])
-                    best_cookie_count = len(cookies)
+                    if time.time() - last_login_attempt >= 2:
+                        last_login_attempt = time.time()
+                        try:
+                            if _login_with_saved_credentials(page, username, password):
+                                try:
+                                    page.wait_for_load_state("domcontentloaded", timeout=5000)
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+
+                    cookies = _collect_alm_context_cookies(context)
                     cookie_header = _serialize_cookie(cookies)
                     if not cookie_header:
                         time.sleep(2)
@@ -356,15 +541,44 @@ def refresh_alm_session_via_browser(timeout_seconds: int = 120) -> dict[str, str
                             "Content-Type": "application/json;charset=UTF-8",
                             **({"Authorization": best_authorization} if best_authorization else {}),
                         },
-                        data=json.dumps(ALM_POST_BODY, ensure_ascii=False),
+                        data=json.dumps(
+                            build_alm_task_request_body(),
+                            ensure_ascii=False,
+                        ),
                     )
                     status = int(response.status)
                     last_preview = response.text()
                     if status == 200:
-                        save_alm_session(
-                            cookie=best_cookie,
-                            authorization=best_authorization or None,
-                            source=f"browser:{profile_dir}",
+                        refresh_token = _extract_refresh_token_from_browser(context, page, best_cookie)
+                        if not oauth_token_payload and not refresh_token and not forced_oauth_retry:
+                            forced_oauth_retry = True
+                            global_logger.info("[ALM] no refresh_token yet, forcing oauth login flow")
+                            _force_alm_oauth_login(
+                                context,
+                                page,
+                                username,
+                                password,
+                                oauth_token_payload,
+                            )
+                            cookies = _collect_alm_context_cookies(context)
+                            best_cookie = _serialize_cookie(cookies)
+                            best_authorization = derive_authorization_from_cookie(best_cookie) or best_authorization
+                            refresh_token = _extract_refresh_token_from_browser(context, page, best_cookie)
+                        if oauth_token_payload:
+                            global_logger.info("[ALM] browser login captured oauth/token response")
+                        elif refresh_token:
+                            global_logger.info("[ALM] browser login captured refresh_token from browser storage")
+                        else:
+                            global_logger.warning(
+                                "[ALM] browser login ok but refresh_token missing; cookie_keys=%s",
+                                [str(c.get("name", "")) for c in cookies],
+                            )
+                        _persist_browser_session(
+                            profile_dir=profile_dir,
+                            best_cookie=best_cookie,
+                            best_authorization=best_authorization,
+                            oauth_token_payload=oauth_token_payload,
+                            refresh_token=refresh_token,
                         )
                         return _build_validation_result(
                             status=status,

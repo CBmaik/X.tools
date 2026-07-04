@@ -1,3 +1,0 @@
-class DeviceSourceSync:
-    pass
-

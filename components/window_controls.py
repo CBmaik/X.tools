@@ -3,14 +3,25 @@ from typing import Dict, Tuple
 from PyQt6.QtWidgets import QWidget, QHBoxLayout
 from PyQt6.QtCore import QSize, Qt, QRectF, QTimer, QPointF
 from PyQt6.QtGui import QIcon, QPainter, QPen, QColor, QPixmap
+
 from components.custom_button import CustomButton
+from components.common.cursor_helper import apply_pointer_cursor
+from utils.color_utils import qcolor_from_css
+from utils.style_manager import global_style_manager
+from utils.theme_manager import global_theme_manager
 
 _CHROME_ICON_CACHE: Dict[Tuple[str, int], QIcon] = {}
 
 
+def _chrome_icon_stroke_color() -> QColor:
+    color = qcolor_from_css(global_theme_manager.tokens.text_primary)
+    return color if color.isValid() else QColor(240, 242, 245)
+
+
 def _chrome_icon(kind: str, logical_side: int = 64) -> QIcon:
-    """自绘标题栏图标：统一白色描边，避免系统图标与样式 color 不同步。"""
-    key = (kind, logical_side)
+    """自绘标题栏图标，描边色随主题切换。"""
+    theme_key = global_theme_manager.preference
+    key = (kind, logical_side, theme_key)
     if key in _CHROME_ICON_CACHE:
         return _CHROME_ICON_CACHE[key]
 
@@ -18,7 +29,7 @@ def _chrome_icon(kind: str, logical_side: int = 64) -> QIcon:
     pm.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pm)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    pen = QPen(QColor(255, 255, 255))
+    pen = QPen(_chrome_icon_stroke_color())
     pen.setWidthF(max(1.25, logical_side / 22.0))
     pen.setCapStyle(Qt.PenCapStyle.SquareCap)
     pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
@@ -61,6 +72,7 @@ class WindowControls(QWidget):
         self.main_window = main_window
 
         self.setStyleSheet("background: transparent;")
+        apply_pointer_cursor(self, recursive=True)
 
         self.init_ui()
 
@@ -68,6 +80,7 @@ class WindowControls(QWidget):
         btn.setFixedSize(30, 30)
         btn.setIconSize(self._icon_display)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        apply_pointer_cursor(btn)
 
     def init_ui(self):
         """初始化UI组件"""
@@ -110,10 +123,17 @@ class WindowControls(QWidget):
         self.maximize_btn.setIconSize(self._icon_display)
 
         if mw.isFullScreen():
+            maximized = True
+        elif hasattr(mw, "is_chrome_maximized"):
+            maximized = mw.is_chrome_maximized()
+        else:
+            maximized = mw.isMaximized()
+
+        if mw.isFullScreen():
             self.maximize_btn.setToolTip("退出全屏")
             self.maximize_btn.setIcon(_chrome_icon("restore", self._icon_raster))
             self.maximize_btn.setText("")
-        elif mw.isMaximized():
+        elif maximized:
             self.maximize_btn.setToolTip("还原")
             self.maximize_btn.setIcon(_chrome_icon("restore", self._icon_raster))
             self.maximize_btn.setText("")
@@ -123,12 +143,14 @@ class WindowControls(QWidget):
             self.maximize_btn.setText("")
 
     def toggle_maximize(self):
-        """切换窗口最大化 / 全屏退出（与 sync 形成闭环）。"""
+        """切换窗口最大化 / 全屏退出（与 WindowBase.toggle_chrome_maximize 一致）。"""
         if not self.main_window:
             return
 
         mw = self.main_window
-        if mw.isFullScreen():
+        if hasattr(mw, "toggle_chrome_maximize"):
+            mw.toggle_chrome_maximize()
+        elif mw.isFullScreen():
             mw.showNormal()
         elif mw.isMaximized():
             mw.showNormal()
@@ -136,3 +158,15 @@ class WindowControls(QWidget):
             mw.showMaximized()
 
         QTimer.singleShot(0, self.sync_maximize_button)
+
+    def refresh_theme(self) -> None:
+        global _CHROME_ICON_CACHE
+        _CHROME_ICON_CACHE.clear()
+        control_style = global_style_manager.get_style("button", "window_control")
+        close_style = global_style_manager.get_style("button", "window_control_close")
+        self.minimize_btn.setStyleSheet(control_style)
+        self.maximize_btn.setStyleSheet(control_style)
+        self.close_btn.setStyleSheet(close_style)
+        self.minimize_btn.setIcon(_chrome_icon("minimize", self._icon_raster))
+        self.close_btn.setIcon(_chrome_icon("close", self._icon_raster))
+        self.sync_maximize_button()

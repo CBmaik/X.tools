@@ -1,2 +1,0 @@
-"""Standalone HTTP UI helpers."""
-

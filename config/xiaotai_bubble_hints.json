@@ -1,0 +1,10 @@
+{
+  "hover_hint_views": 3,
+  "chat_open_count": 148,
+  "speech_kind_counts": {
+    "informational": 48,
+    "notice": 28,
+    "alert": 34,
+    "routine": 48
+  }
+}

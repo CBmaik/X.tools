@@ -1,117 +1,262 @@
-from PyQt6.QtWidgets import QScrollBar
-from PyQt6.QtCore import Qt, QTimer
-from utils.style_manager import global_style_manager
+from __future__ import annotations
+
+from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtWidgets import (
+    QAbstractScrollArea,
+    QScrollBar,
+    QStyle,
+    QStyleFactory,
+    QStyleOptionSlider,
+    QTableView,
+)
+
+from utils.color_utils import qcolor_from_css
+from utils.scrollbar_styles import (
+    VERT_WIDTH,
+    VERT_WIDTH_EXPANDED,
+    get_public_scrollbar_style,
+)
+_fusion_style_cache: QStyle | None = None
+
+
+def _theme_tokens():
+    from utils.theme_manager import global_theme_manager
+
+    return global_theme_manager.tokens
+
+
+def _get_fusion_scrollbar_style() -> QStyle | None:
+    """Fusion 提供滑块几何；绘制由 paintEvent 完成。"""
+    global _fusion_style_cache
+    if _fusion_style_cache is None:
+        _fusion_style_cache = QStyleFactory.create("Fusion")
+    return _fusion_style_cache
+
 
 class CustomScrollBar(QScrollBar):
-    """自定义滚动条组件，支持4px宽度和光标检测的隐藏显示逻辑"""
-    
-    def __init__(self, orientation=Qt.Orientation.Vertical, parent=None):
+    """胶囊圆角滚动条（自绘）；悬停仅视觉放大，可滚动时始终显示。"""
+
+    def __init__(
+        self,
+        orientation: Qt.Orientation = Qt.Orientation.Vertical,
+        parent=None,
+    ) -> None:
         super().__init__(orientation, parent)
-        self.parent = parent
-        
-        # 初始化状态
         self.is_hovered = False
-        self.is_scrolling = False
-        self.container_has_cursor = False
-        self.auto_hide_timer = None
-        
-        # 设置样式
-        scrollbar_style = global_style_manager.get_style('scrollbar', 'custom_scrollbar')
-        self.setStyleSheet(scrollbar_style)
-        
-        # 初始化自动隐藏定时器
-        self.init_auto_hide_timer()
-        
-        # 连接信号
-        self.valueChanged.connect(self._on_scroll)
-        
-        # 初始隐藏滚动条
-        self.hide()
-    
-    def init_auto_hide_timer(self):
-        """初始化自动隐藏定时器"""
-        self.auto_hide_timer = QTimer(self)
-        self.auto_hide_timer.setSingleShot(True)
-        self.auto_hide_timer.setInterval(1000)  # 1秒后自动隐藏
-        self.auto_hide_timer.timeout.connect(self._auto_hide)
-    
-    def enterEvent(self, event) -> None:
-        """鼠标进入事件，显示滚动条"""
-        self.is_hovered = True
-        self._show_scrollbar()
-        super().enterEvent(event)
-    
-    def leaveEvent(self, event) -> None:
-        """鼠标离开事件，隐藏滚动条"""
-        self.is_hovered = False
-        self._hide_scrollbar()
-        super().leaveEvent(event)
-    
-    def _on_scroll(self):
-        """滚动事件处理"""
-        self.is_scrolling = True
-        self._show_scrollbar()
-        # 光标在内容区内时由容器保持常显，无需自动隐藏定时器
-        if self.auto_hide_timer and not self.container_has_cursor:
-            self.auto_hide_timer.start()
-    
-    def _show_scrollbar(self):
-        """显示滚动条"""
-        self.show()
-        
-    def _hide_scrollbar(self):
-        """隐藏滚动条"""
-        # 只有在没有悬停、没有滚动且容器没有光标时才隐藏
-        if not self.is_hovered and not self.is_scrolling and not self.container_has_cursor:
-            self.hide()
-    
-    def _auto_hide(self):
-        """自动隐藏滚动条"""
-        self.is_scrolling = False
-        self._hide_scrollbar()
-    
-    def wheelEvent(self, event):
-        """鼠标滚轮事件，显示滚动条"""
-        self._show_scrollbar()
-        if self.auto_hide_timer and not self.container_has_cursor:
-            self.auto_hide_timer.start()
-        super().wheelEvent(event)
-    
-    def set_container_has_cursor(self, has_cursor):
-        """设置容器是否有光标"""
-        self.container_has_cursor = has_cursor
-        if has_cursor:
-            self._show_scrollbar()
+        self._groove_expanded = False
+        self._slider_dragging = False
+        self._last_handle_hovered = False
+
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        fusion = _get_fusion_scrollbar_style()
+        if fusion is not None:
+            self.setStyle(fusion)
+        self.apply_theme_style()
+
+        self.sliderPressed.connect(self._on_slider_pressed)
+        self.sliderReleased.connect(self._on_slider_released)
+        self.valueChanged.connect(self._on_value_changed)
+        self.rangeChanged.connect(self._on_range_changed)
+        self._on_range_changed(self.minimum(), self.maximum())
+
+    def apply_theme_style(self, tokens=None) -> None:
+        fusion = _get_fusion_scrollbar_style()
+        if fusion is not None:
+            self.setStyle(fusion)
+        if tokens is None and self._is_todo_popup_scroll():
+            from utils.component_theme_styles import todo_popup_tokens
+
+            tokens = todo_popup_tokens()
+        self.setStyleSheet(get_public_scrollbar_style(tokens))
+        self.update()
+
+    def _is_todo_popup_scroll(self) -> bool:
+        parent = self.parent()
+        return isinstance(parent, QAbstractScrollArea) and parent.objectName() == "TodoPopupScroll"
+
+    def _style_tokens(self):
+        if self._is_todo_popup_scroll():
+            from utils.component_theme_styles import todo_popup_tokens
+
+            return todo_popup_tokens()
+        return _theme_tokens()
+
+    def _theme_colors(self) -> dict[str, QColor]:
+        tokens = self._style_tokens()
+        return {
+            "track": qcolor_from_css(tokens.scrollbar_track),
+            "handle": qcolor_from_css(tokens.scrollbar_handle),
+            "hover": qcolor_from_css(tokens.scrollbar_handle_hover),
+            "pressed": qcolor_from_css(tokens.scrollbar_handle_pressed),
+        }
+
+    def _gutter_background(self) -> QColor:
+        """滚动条槽位底色：与表格/侧栏/待办列表一致，避免与容器反差过大。"""
+        if self._is_todo_popup_scroll():
+            from utils.component_theme_styles import todo_popup_list_bg
+
+            return qcolor_from_css(todo_popup_list_bg(opaque=True))
+        tokens = _theme_tokens()
+        parent = self.parent()
+        if isinstance(parent, QTableView):
+            return qcolor_from_css(tokens.alm_table_bg)
+        if isinstance(parent, QAbstractScrollArea):
+            return qcolor_from_css(tokens.left_container_bg)
+        return qcolor_from_css(tokens.right_container_bg)
+
+    def _is_vertical(self) -> bool:
+        return self.orientation() == Qt.Orientation.Vertical
+
+    def _visual_expanded(self) -> bool:
+        return self._groove_expanded or self.is_hovered or self.isSliderDown()
+
+    def _paint_thickness(self) -> int:
+        expanded = self._visual_expanded()
+        return VERT_WIDTH_EXPANDED if expanded else VERT_WIDTH
+
+    def _track_rect(self) -> QRect:
+        layout = self.rect().adjusted(1, 1, -1, -1)
+        thickness = self._paint_thickness()
+        if self._is_vertical():
+            x = layout.x() + max(0, (layout.width() - thickness) // 2)
+            return QRect(x, layout.y(), thickness, layout.height())
+        y = layout.y() + max(0, (layout.height() - thickness) // 2)
+        return QRect(layout.x(), y, layout.width(), thickness)
+
+    def _track_radius(self, track_rect: QRect) -> float:
+        if self._is_vertical():
+            return track_rect.width() / 2.0
+        return track_rect.height() / 2.0
+
+    def _slider_sub_rect(self) -> QRect:
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        style = self.style()
+        if style is None:
+            return QRect()
+        return style.subControlRect(
+            QStyle.ComplexControl.CC_ScrollBar,
+            opt,
+            QStyle.SubControl.SC_ScrollBarSlider,
+            self,
+        )
+
+    def _handle_hovered(self, handle_rect: QRect) -> bool:
+        if not handle_rect.isValid():
+            return False
+        from PyQt6.QtGui import QCursor
+
+        return handle_rect.contains(self.mapFromGlobal(QCursor.pos()))
+
+    def _set_groove_expanded(self, expanded: bool, *, force: bool = False) -> None:
+        if not force and expanded == self._groove_expanded:
+            return
+        self._groove_expanded = expanded
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self._gutter_background())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        colors = self._theme_colors()
+        track = self._track_rect()
+        track_radius = self._track_radius(track)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(colors["track"])
+        painter.drawRoundedRect(track, track_radius, track_radius)
+
+        if self.maximum() <= self.minimum():
+            return
+
+        handle = self._slider_sub_rect()
+        if not handle.isValid():
+            return
+
+        if self.isSliderDown():
+            handle_color = colors["pressed"]
+        elif self._handle_hovered(handle):
+            handle_color = colors["hover"]
+        elif self._visual_expanded():
+            handle_color = colors["hover"]
         else:
-            self._hide_scrollbar()
-    
-    def show_scrollbar(self):
-        """显示滚动条（外部调用接口）"""
-        self._show_scrollbar()
-    
-    def hide_scrollbar(self):
-        """隐藏滚动条（外部调用接口）"""
-        self._hide_scrollbar()
-    
-    def cleanup(self):
-        """
-        清理所有资源
-        """
+            handle_color = colors["handle"]
+
+        handle_radius = min(handle.width(), handle.height()) / 2.0
+        painter.setBrush(handle_color)
+        painter.drawRoundedRect(handle, handle_radius, handle_radius)
+
+    def _on_range_changed(self, minimum: int, maximum: int) -> None:
+        if maximum > minimum:
+            self.show()
+        else:
+            self.hide()
+
+    def enterEvent(self, event) -> None:
+        self.is_hovered = True
+        self._set_groove_expanded(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.is_hovered = False
+        self._last_handle_hovered = False
+        if not self._slider_dragging:
+            self._set_groove_expanded(False)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
+
+    def _on_slider_pressed(self) -> None:
+        self._slider_dragging = True
+        self._set_groove_expanded(True)
+
+    def _on_slider_released(self) -> None:
+        self._slider_dragging = False
+        if not self.underMouse():
+            self._set_groove_expanded(False)
+
+    def _on_value_changed(self, _value: int) -> None:
+        self._repaint_if_handle_hover_changed()
+
+    def wheelEvent(self, event) -> None:
+        super().wheelEvent(event)
+        self._repaint_if_handle_hover_changed()
+
+    def mouseMoveEvent(self, event) -> None:
+        super().mouseMoveEvent(event)
+        self._repaint_if_handle_hover_changed()
+
+    def _repaint_if_handle_hover_changed(self) -> None:
+        handle = self._slider_sub_rect()
+        hovered = self._handle_hovered(handle)
+        if hovered == self._last_handle_hovered:
+            return
+        self._last_handle_hovered = hovered
+        self.update()
+
+    def cleanup(self) -> None:
         try:
-            # 停止自动隐藏定时器
-            if hasattr(self, 'auto_hide_timer') and self.auto_hide_timer:
-                self.auto_hide_timer.stop()
-                # 断开信号连接
-                try:
-                    self.auto_hide_timer.timeout.disconnect()
-                except TypeError:
-                    pass
-            
-            # 断开valueChanged信号连接
             try:
-                self.valueChanged.disconnect(self._on_scroll)
+                self.valueChanged.disconnect(self._on_value_changed)
             except TypeError:
                 pass
-        except Exception as e:
+            try:
+                self.rangeChanged.disconnect(self._on_range_changed)
+            except TypeError:
+                pass
+            try:
+                self.sliderPressed.disconnect(self._on_slider_pressed)
+            except TypeError:
+                pass
+            try:
+                self.sliderReleased.disconnect(self._on_slider_released)
+            except TypeError:
+                pass
+        except Exception as exc:
             from utils.logger import global_logger
-            global_logger.error(f"清理自定义滚动条资源失败: {e}")
+
+            global_logger.error(f"清理自定义滚动条资源失败: {exc}")

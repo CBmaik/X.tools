@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from .deepseek_stream import (
+    consume_chat_completion_stream,
+    is_stream_enabled,
+    is_thinking_enabled,
+    thinking_extra_body,
+)
+
+
+def extract_message_parts(message: Any) -> tuple[str, str]:
+    """非流式 completion.message → (content, reasoning_content)。"""
+    if message is None:
+        return "", ""
+    reasoning = getattr(message, "reasoning_content", None)
+    content = getattr(message, "content", None)
+    if isinstance(message, dict):
+        reasoning = reasoning or message.get("reasoning_content")
+        content = content or message.get("content")
+    return str(content or ""), str(reasoning or "")
+
+
+def build_chat_create_kwargs(
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    config: dict[str, Any] | None,
+    stream: bool,
+    temperature: float | None = None,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "stream": stream,
+    }
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    extra_body = thinking_extra_body(config)
+    if extra_body is not None:
+        kwargs["extra_body"] = extra_body
+    return kwargs
+
+
+def run_chat_completion(
+    client: Any,
+    model: str,
+    messages: list[dict[str, Any]],
+    config: dict[str, Any] | None,
+    *,
+    stream: bool | None = None,
+    cancelled: Callable[[], bool],
+    on_reasoning: Callable[[str], None] | None = None,
+    on_content: Callable[[str], None] | None = None,
+    temperature: float | None = None,
+) -> tuple[str, str]:
+    """
+    执行 chat.completions.create，支持流式与一次性文本生成。
+    返回 (content, reasoning_content)。
+    """
+    use_stream = is_stream_enabled(config) if stream is None else stream
+    kwargs = build_chat_create_kwargs(
+        model=model,
+        messages=messages,
+        config=config,
+        stream=use_stream,
+        temperature=temperature,
+    )
+    completion = client.chat.completions.create(**kwargs)
+
+    if use_stream:
+        return consume_chat_completion_stream(
+            completion,
+            cancelled=cancelled,
+            on_reasoning=on_reasoning,
+            on_content=on_content,
+        )
+
+    if cancelled():
+        return "", ""
+
+    choices = getattr(completion, "choices", None) or []
+    if not choices:
+        return "", ""
+
+    content, reasoning = extract_message_parts(choices[0].message)
+    if reasoning and on_reasoning is not None:
+        on_reasoning(reasoning)
+    if content and on_content is not None:
+        on_content(content)
+    return content, reasoning

@@ -1,0 +1,131 @@
+{
+  "db_mtime": 1783039011.3398576,
+  "filter_signature": [
+    [
+      [
+        "create_time_end",
+        "''"
+      ],
+      [
+        "create_time_start",
+        "''"
+      ],
+      [
+        "status_categories",
+        "['to_do', 'in_progress']"
+      ]
+    ],
+    [
+      [
+        "create_time_end",
+        "''"
+      ],
+      [
+        "create_time_start",
+        "''"
+      ],
+      [
+        "status_categories",
+        "['to_do', 'in_progress', 'done']"
+      ]
+    ],
+    [
+      [
+        "create_time_end",
+        "''"
+      ],
+      [
+        "create_time_start",
+        "''"
+      ]
+    ],
+    [
+      [
+        "executed_time_end",
+        "''"
+      ],
+      [
+        "executed_time_start",
+        "''"
+      ],
+      [
+        "executor_names",
+        "['徐夏雯', '李乐', '陈波', '罗丹煜', '王振强', '陈超', '张琪林']"
+      ],
+      [
+        "executor_uuids",
+        "['1JwRytgP', '2kWL5j17', 'Bk7rg64b', 'CYUcBJxi', 'KRm4MKpV', 'MafC3K5k', 'Spb8vtHo']"
+      ],
+      [
+        "status_categories",
+        "['to_do', 'in_progress', 'done']"
+      ]
+    ]
+  ],
+  "members": [
+    {
+      "name": "陈超",
+      "key": "1715509",
+      "uuid": "1JwRytgP",
+      "kind": "member",
+      "task_count": 4,
+      "defect_count": 119,
+      "test_case_count": 236
+    },
+    {
+      "name": "罗丹煜",
+      "key": "user-2kWL5j17",
+      "uuid": "2kWL5j17",
+      "kind": "member",
+      "task_count": 3,
+      "defect_count": 245,
+      "test_case_count": 314
+    },
+    {
+      "name": "徐夏雯",
+      "key": "1742840",
+      "uuid": "Bk7rg64b",
+      "kind": "member",
+      "task_count": 7,
+      "defect_count": 100,
+      "test_case_count": 259
+    },
+    {
+      "name": "张琪林",
+      "key": "1502023",
+      "uuid": "CYUcBJxi",
+      "kind": "member",
+      "task_count": 4,
+      "defect_count": 386,
+      "test_case_count": 1368
+    },
+    {
+      "name": "王振强",
+      "key": "1732559",
+      "uuid": "KRm4MKpV",
+      "kind": "member",
+      "task_count": 4,
+      "defect_count": 236,
+      "test_case_count": 900
+    },
+    {
+      "name": "李乐",
+      "key": "1745285",
+      "uuid": "MafC3K5k",
+      "kind": "member",
+      "task_count": 6,
+      "defect_count": 571,
+      "test_case_count": 920
+    },
+    {
+      "name": "陈波",
+      "key": "1501931",
+      "uuid": "Spb8vtHo",
+      "kind": "member",
+      "task_count": 7,
+      "defect_count": 284,
+      "test_case_count": 317
+    }
+  ],
+  "updated_at": "2026-07-03T08:41:55"
+}

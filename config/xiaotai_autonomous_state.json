@@ -1,0 +1,17 @@
+{
+  "last_signature": {
+    "db_ok": true,
+    "work_total": 2062,
+    "defect_total": 2653,
+    "work_in_progress": 64,
+    "defect_in_progress": 296,
+    "sync_brief": "工作项 2026-07-03 08:36 · 缺陷 2026-07-03 08:36 · 测试计划 2026-07-02 17:58",
+    "alm_online": "在线",
+    "scope_tab": "工作项",
+    "focused_member": "",
+    "assignee_count": 7,
+    "list_brief": "工作项 22 · 缺陷 50 · 测试计划 50 · 测试用例 50"
+  },
+  "last_snapshot_at": "2026-07-03T08:41:10",
+  "last_spoken_at": "2026-07-03T08:41:11"
+}

@@ -25,6 +25,7 @@ class CustomDateTimePicker(QFrame):
         
         # 设置组件样式
         self.setStyleSheet(global_style_manager.get_style('datetime_picker', 'container'))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         
         # 创建日期时间显示标签
         self.datetime_label = QLabel(self.current_datetime.toString("yyyy-MM-dd HH:mm"), self)
@@ -129,7 +130,7 @@ class DateTimePopup(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        self.setStyleSheet("background-color: #1e1e1e;")
+        self.setStyleSheet(global_style_manager.get_style('datetime_picker', 'calendar'))
         self.current_datetime = QDateTime.currentDateTime()
         self.init_ui()
     
@@ -143,6 +144,9 @@ class DateTimePopup(QDialog):
         # 创建左侧日历区域
         self.calendar = QCalendarWidget(self)
         self.calendar.setStyleSheet(global_style_manager.get_style('datetime_picker', 'calendar'))
+        from utils.calendar_widget_helpers import polish_calendar_navigation
+
+        polish_calendar_navigation(self.calendar)
         # 隐藏星期几的显示
         self.calendar.setHorizontalHeaderFormat(QCalendarWidget.HorizontalHeaderFormat.NoHorizontalHeader)
         self.calendar.clicked.connect(self.on_date_changed)
@@ -176,12 +180,14 @@ class DateTimePopup(QDialog):
         # 创建保存按钮
         self.save_btn = QPushButton("保存")
         self.save_btn.setStyleSheet(global_style_manager.get_style('datetime_picker', 'save_button'))
+        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self.on_save_clicked)
         button_layout.addWidget(self.save_btn)
         
         # 创建取消按钮
         self.cancel_btn = QPushButton("取消")
         self.cancel_btn.setStyleSheet(global_style_manager.get_style('datetime_picker', 'cancel_button'))
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel_btn.clicked.connect(self.on_cancel_clicked)
         button_layout.addWidget(self.cancel_btn)
         
