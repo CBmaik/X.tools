@@ -1,0 +1,31 @@
+{
+  "schema": "xtools.perf_baseline.v1",
+  "description": "性能基线模板：运行 python scripts/collect_perf_baseline.py 生成 baseline_metrics.json",
+  "recorded_at": null,
+  "runtime": {
+    "python": null,
+    "platform": null,
+    "perf_profile": "default | low | throughput"
+  },
+  "slo_targets_ms": {
+    "cold_start_total": 8000,
+    "window_ready": 6000,
+    "tab_switch_main_thread": 50,
+    "theme_toggle_active_tab": 500
+  },
+  "pytest": {
+    "performance_suite": "pass",
+    "tests_run": 0,
+    "failures": 0
+  },
+  "boot": {
+    "total_ms": null,
+    "segments": []
+  },
+  "notes": [
+    "XTOOLS_PERF_PROFILE=low 适用于低配机",
+    "XTOOLS_PERF_PROFILE=throughput 适用于高 MQTT 吞吐场景",
+    "XTOOLS_TABLE_PERF=1 可输出点位表渲染分段耗时",
+    "未设置 env 时 throttle_level>=1/2 自动收紧表格/实时/主题刷新参数"
+  ]
+}

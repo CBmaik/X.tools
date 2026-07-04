@@ -1,0 +1,173 @@
+2026-06-30 19:45:47,929 - app - INFO - logger.py:126 - === 应用程序启动 ===
+2026-06-30 19:45:47,929 - app - INFO - logger.py:126 - Python版本: 3.11.0 (main, Oct 24 2022, 18:26:48) [MSC v.1933 64 bit (AMD64)]
+2026-06-30 19:45:47,931 - app - INFO - logger.py:126 - 当前工作目录: C:\Users\dychenb\Desktop\X.tools\pack\dist
+2026-06-30 19:45:47,931 - app - INFO - logger.py:126 - UI 缩放模式: fixed100（fixed100=保持100%设计密度，system=跟随系统缩放）
+2026-06-30 19:45:47,965 - app - INFO - logger.py:126 - 内存监控器初始化完成
+2026-06-30 19:45:48,061 - app - INFO - logger.py:126 - 已调度 Tab 设备库启动迁移（单 DB 模式）
+2026-06-30 19:45:48,105 - app - INFO - logger.py:126 - 线程管理器初始化完成，版本: 1.1.0, 最大线程数: 12, CPU核心数: 8, 内存: 23.69GB
+2026-06-30 19:45:48,108 - app - INFO - logger.py:126 - 文件保存管理器已启动
+2026-06-30 19:45:48,295 - app - INFO - logger.py:126 - DataChangeNotifier 初始化完成
+2026-06-30 19:45:48,300 - app - INFO - logger.py:126 - 发布数据仅写入 MessageBody/publish.db，已跳过 global data 库
+2026-06-30 19:45:49,909 - app - WARNING - logger.py:138 - 文件不存在: C:\Users\dychenb\Desktop\X.tools\pack\dist\config\mqtt_tabs.yaml
+2026-06-30 19:45:49,923 - app - INFO - logger.py:126 - DataManager线程池初始化完成，最大线程数: 4 (CPU核心数: 8)
+2026-06-30 19:45:50,688 - app - INFO - logger.py:126 - Window size set to 1440x810 based on screen geometry
+2026-06-30 19:45:50,818 - app - INFO - logger.py:126 - 应用程序启动完成，窗口已显示
+2026-06-30 19:45:50,834 - app - INFO - logger.py:126 - 内存监控已启动
+2026-06-30 19:45:50,838 - app - INFO - logger.py:126 - 页签状态文件不存在或加载失败，保留当前页签状态
+2026-06-30 19:45:50,860 - app - INFO - logger.py:126 - 创建文件夹成功: C:\Users\dychenb\Desktop\X.tools\pack\dist\MessageBody\冰魄
+2026-06-30 19:45:51,401 - app - ERROR - logger.py:150 - 初始化小泰AI失败: No module named 'utils.xiaotai'
+Traceback (most recent call last):
+  File "main_window.py", line 199, in init_non_critical_components
+ModuleNotFoundError: No module named 'utils.xiaotai'
+2026-06-30 19:45:51,511 - app - INFO - logger.py:126 - 线程池监控线程已启动
+2026-06-30 19:45:51,512 - app - INFO - logger.py:126 - 线程池监控已启动
+2026-06-30 19:45:51,529 - app - INFO - logger.py:126 - 页签状态保存成功: C:\Users\dychenb\Desktop\X.tools\pack\dist\config\mqtt_tabs.yaml
+2026-06-30 19:45:51,555 - app - INFO - logger.py:126 - 程序启动时加载发布控制配置: {'publish_mode': '自动', 'interval': '60', 'decimal_place': '2', 'incremental_value': '1', 'step_size': '0.1', 'whole_minute': True}，页签: 冰魄
+2026-06-30 19:45:55,254 - app - INFO - logger.py:126 - FileOperationManager资源清理完成
+2026-06-30 19:45:55,256 - app - INFO - logger.py:126 - DataManager资源清理完成
+2026-06-30 19:45:55,257 - app - INFO - logger.py:126 - DragDropHandler资源清理完成
+2026-06-30 19:45:55,258 - app - INFO - logger.py:126 - MenuActionHandler资源清理完成
+2026-06-30 19:45:55,326 - app - INFO - logger.py:126 - === 开始清理应用程序资源 ===
+2026-06-30 19:45:55,326 - app - INFO - logger.py:126 - 文件保存队列已刷新
+2026-06-30 19:46:00,331 - app - INFO - logger.py:126 - 内存监控已停止
+2026-06-30 19:46:00,333 - app - INFO - logger.py:126 - 内存监控已停止
+2026-06-30 19:46:00,333 - app - INFO - logger.py:126 - 开始停止线程池监控
+2026-06-30 19:46:00,334 - app - INFO - logger.py:126 - 线程池监控线程已退出
+2026-06-30 19:46:00,335 - app - INFO - logger.py:126 - 监控线程已安全退出
+2026-06-30 19:46:00,336 - app - INFO - logger.py:126 - 线程池监控已停止
+2026-06-30 19:46:00,337 - app - INFO - logger.py:126 - 线程池监控已停止
+2026-06-30 19:46:02,118 - app - INFO - logger.py:126 - 文件保存管理器已停止
+2026-06-30 19:46:02,118 - app - INFO - logger.py:126 - 文件保存管理器已停止
+2026-06-30 19:46:02,121 - app - INFO - logger.py:126 - 全局 L2 刷新服务已停止
+2026-06-30 19:46:02,121 - app - INFO - logger.py:126 - MQTT 客户端资源已清理
+2026-06-30 19:46:02,123 - app - INFO - logger.py:126 - 数据库管理器资源已清理
+2026-06-30 19:46:02,131 - app - INFO - logger.py:126 - 文件信息缓存已清理
+2026-06-30 19:46:02,131 - app - INFO - logger.py:126 - === 应用程序资源清理完成 ===
+2026-06-30 19:46:02,131 - app - INFO - logger.py:126 - === 应用程序退出 ===
+2026-06-30 19:48:03,534 - app - INFO - logger.py:126 - === 应用程序启动 ===
+2026-06-30 19:48:03,535 - app - INFO - logger.py:126 - Python版本: 3.11.0 (main, Oct 24 2022, 18:26:48) [MSC v.1933 64 bit (AMD64)]
+2026-06-30 19:48:03,535 - app - INFO - logger.py:126 - 当前工作目录: C:\Users\dychenb\Desktop\X.tools\pack\dist
+2026-06-30 19:48:03,536 - app - INFO - logger.py:126 - UI 缩放模式: fixed100（fixed100=保持100%设计密度，system=跟随系统缩放）
+2026-06-30 19:48:03,561 - app - INFO - logger.py:126 - 内存监控器初始化完成
+2026-06-30 19:48:03,643 - app - INFO - logger.py:126 - 已调度 Tab 设备库启动迁移（单 DB 模式）
+2026-06-30 19:48:03,677 - app - INFO - logger.py:126 - 线程管理器初始化完成，版本: 1.1.0, 最大线程数: 12, CPU核心数: 8, 内存: 23.69GB
+2026-06-30 19:48:03,680 - app - INFO - logger.py:126 - 文件保存管理器已启动
+2026-06-30 19:48:03,812 - app - INFO - logger.py:126 - DataChangeNotifier 初始化完成
+2026-06-30 19:48:03,815 - app - INFO - logger.py:126 - 发布数据仅写入 MessageBody/publish.db，已跳过 global data 库
+2026-06-30 19:48:04,801 - app - INFO - logger.py:126 - DataManager线程池初始化完成，最大线程数: 4 (CPU核心数: 8)
+2026-06-30 19:48:05,312 - app - INFO - logger.py:126 - Window size set to 1440x810 based on screen geometry
+2026-06-30 19:48:05,386 - app - INFO - logger.py:126 - 应用程序启动完成，窗口已显示
+2026-06-30 19:48:05,400 - app - INFO - logger.py:126 - 内存监控已启动
+2026-06-30 19:48:05,736 - app - INFO - logger.py:126 - 页签状态加载成功
+2026-06-30 19:48:05,817 - app - INFO - logger.py:126 - 线程池监控线程已启动
+2026-06-30 19:48:05,817 - app - INFO - logger.py:126 - 线程池监控已启动
+2026-06-30 19:48:05,885 - app - INFO - logger.py:126 - [XiaotaiAI] 小泰AI完整功能初始化成功
+2026-06-30 19:48:05,889 - app - INFO - logger.py:126 - 页签状态保存成功: C:\Users\dychenb\Desktop\X.tools\pack\dist\config\mqtt_tabs.yaml
+2026-06-30 19:48:05,923 - app - INFO - logger.py:126 - 程序启动时加载发布控制配置: {'decimal_place': '2', 'incremental_value': '1', 'interval': '60', 'publish_mode': '自动', 'step_size': '0.1', 'whole_minute': True}，页签: 冰魄
+2026-06-30 19:48:13,403 - app - INFO - logger.py:126 - FileOperationManager资源清理完成
+2026-06-30 19:48:13,405 - app - INFO - logger.py:126 - DataManager资源清理完成
+2026-06-30 19:48:13,405 - app - INFO - logger.py:126 - DragDropHandler资源清理完成
+2026-06-30 19:48:13,406 - app - INFO - logger.py:126 - MenuActionHandler资源清理完成
+2026-06-30 19:48:13,488 - app - INFO - logger.py:126 - === 开始清理应用程序资源 ===
+2026-06-30 19:48:13,488 - app - INFO - logger.py:126 - 文件保存队列已刷新
+2026-06-30 19:48:18,490 - app - INFO - logger.py:126 - 内存监控已停止
+2026-06-30 19:48:18,490 - app - INFO - logger.py:126 - 内存监控已停止
+2026-06-30 19:48:18,491 - app - INFO - logger.py:126 - 开始停止线程池监控
+2026-06-30 19:48:18,491 - app - INFO - logger.py:126 - 线程池监控线程已退出
+2026-06-30 19:48:18,492 - app - INFO - logger.py:126 - 监控线程已安全退出
+2026-06-30 19:48:18,492 - app - INFO - logger.py:126 - 线程池监控已停止
+2026-06-30 19:48:18,493 - app - INFO - logger.py:126 - 线程池监控已停止
+2026-06-30 19:48:19,708 - app - INFO - logger.py:126 - 文件保存管理器已停止
+2026-06-30 19:48:19,709 - app - INFO - logger.py:126 - 文件保存管理器已停止
+2026-06-30 19:48:19,717 - app - INFO - logger.py:126 - 全局 L2 刷新服务已停止
+2026-06-30 19:48:19,719 - app - INFO - logger.py:126 - MQTT 客户端资源已清理
+2026-06-30 19:48:19,719 - app - INFO - logger.py:126 - 数据库管理器资源已清理
+2026-06-30 19:48:19,727 - app - INFO - logger.py:126 - 文件信息缓存已清理
+2026-06-30 19:48:19,728 - app - INFO - logger.py:126 - === 应用程序资源清理完成 ===
+2026-06-30 19:48:19,728 - app - INFO - logger.py:126 - === 应用程序退出 ===
+2026-06-30 20:29:51,053 - app - INFO - logger.py:128 - === 应用程序启动 ===
+2026-06-30 20:29:51,053 - app - INFO - logger.py:128 - Python版本: 3.11.0 (main, Oct 24 2022, 18:26:48) [MSC v.1933 64 bit (AMD64)]
+2026-06-30 20:29:51,054 - app - INFO - logger.py:128 - 当前工作目录: C:\Users\dychenb\Desktop\X.tools\pack\dist
+2026-06-30 20:29:51,055 - app - INFO - logger.py:128 - UI 缩放模式: fixed100（fixed100=保持100%设计密度，system=跟随系统缩放）
+2026-06-30 20:29:51,096 - app - INFO - logger.py:128 - Window size set to 1440x810 based on screen geometry
+2026-06-30 20:29:51,179 - app - INFO - logger.py:128 - App Shell 窗口已显示，开始异步加载后台组件
+2026-06-30 20:29:51,198 - app - INFO - logger.py:128 - 内存监控器初始化完成
+2026-06-30 20:29:51,381 - app - INFO - logger.py:128 - 线程管理器初始化完成，版本: 1.1.0, 最大线程数: 12, CPU核心数: 8, 内存: 23.69GB
+2026-06-30 20:29:51,382 - app - INFO - logger.py:128 - 文件保存管理器已启动
+2026-06-30 20:29:51,391 - app - INFO - logger.py:128 - 已调度 Tab 设备库启动迁移（单 DB 模式）
+2026-06-30 20:29:51,395 - app - INFO - logger.py:128 - Phase 2 启动步骤全部完成，准备构造主内容
+2026-06-30 20:29:51,523 - app - INFO - logger.py:128 - DataChangeNotifier 初始化完成
+2026-06-30 20:29:51,526 - app - INFO - logger.py:128 - 发布数据仅写入 MessageBody/publish.db，已跳过 global data 库
+2026-06-30 20:29:52,266 - app - INFO - logger.py:128 - DataManager线程池初始化完成，最大线程数: 4 (CPU核心数: 8)
+2026-06-30 20:29:52,818 - app - INFO - logger.py:128 - 页签状态加载成功
+2026-06-30 20:29:52,831 - app - INFO - logger.py:128 - 内存监控已启动
+2026-06-30 20:29:52,883 - app - INFO - logger.py:128 - 页签状态保存成功: C:\Users\dychenb\Desktop\X.tools\pack\dist\config\mqtt_tabs.yaml
+2026-06-30 20:29:52,923 - app - INFO - logger.py:128 - [XiaotaiAI] 小泰AI完整功能初始化成功
+2026-06-30 20:29:52,933 - app - INFO - logger.py:128 - 程序启动时加载发布控制配置: {'decimal_place': '2', 'incremental_value': '1', 'interval': '60', 'publish_mode': '自动', 'step_size': '0.1', 'whole_minute': True}，页签: 冰魄
+2026-06-30 20:29:53,381 - app - INFO - logger.py:128 - 线程池监控线程已启动
+2026-06-30 20:29:53,382 - app - INFO - logger.py:128 - 线程池监控已启动
+2026-06-30 20:29:55,358 - app - INFO - logger.py:128 - FileOperationManager资源清理完成
+2026-06-30 20:29:55,359 - app - INFO - logger.py:128 - DataManager资源清理完成
+2026-06-30 20:29:55,360 - app - INFO - logger.py:128 - DragDropHandler资源清理完成
+2026-06-30 20:29:55,360 - app - INFO - logger.py:128 - MenuActionHandler资源清理完成
+2026-06-30 20:29:55,409 - app - INFO - logger.py:128 - === 开始清理应用程序资源 ===
+2026-06-30 20:29:55,409 - app - INFO - logger.py:128 - 文件保存队列已刷新
+2026-06-30 20:30:00,410 - app - INFO - logger.py:128 - 内存监控已停止
+2026-06-30 20:30:00,410 - app - INFO - logger.py:128 - 内存监控已停止
+2026-06-30 20:30:00,411 - app - INFO - logger.py:128 - 开始停止线程池监控
+2026-06-30 20:30:00,411 - app - INFO - logger.py:128 - 线程池监控线程已退出
+2026-06-30 20:30:00,411 - app - INFO - logger.py:128 - 监控线程已安全退出
+2026-06-30 20:30:00,412 - app - INFO - logger.py:128 - 线程池监控已停止
+2026-06-30 20:30:00,412 - app - INFO - logger.py:128 - 线程池监控已停止
+2026-06-30 20:30:01,385 - app - INFO - logger.py:128 - 文件保存管理器已停止
+2026-06-30 20:30:01,386 - app - INFO - logger.py:128 - 文件保存管理器已停止
+2026-06-30 20:30:01,388 - app - INFO - logger.py:128 - 全局 L2 刷新服务已停止
+2026-06-30 20:30:01,388 - app - INFO - logger.py:128 - MQTT 客户端资源已清理
+2026-06-30 20:30:01,389 - app - INFO - logger.py:128 - 数据库管理器资源已清理
+2026-06-30 20:30:01,390 - app - INFO - logger.py:128 - 文件信息缓存已清理
+2026-06-30 20:30:01,391 - app - INFO - logger.py:128 - === 应用程序资源清理完成 ===
+2026-06-30 20:30:01,392 - app - INFO - logger.py:128 - === 应用程序退出 ===
+2026-06-30 20:30:07,232 - app - INFO - logger.py:128 - === 应用程序启动 ===
+2026-06-30 20:30:07,232 - app - INFO - logger.py:128 - Python版本: 3.11.0 (main, Oct 24 2022, 18:26:48) [MSC v.1933 64 bit (AMD64)]
+2026-06-30 20:30:07,232 - app - INFO - logger.py:128 - 当前工作目录: C:\Users\dychenb\Desktop\X.tools\pack\dist
+2026-06-30 20:30:07,232 - app - INFO - logger.py:128 - UI 缩放模式: fixed100（fixed100=保持100%设计密度，system=跟随系统缩放）
+2026-06-30 20:30:07,266 - app - INFO - logger.py:128 - Window size set to 1440x810 based on screen geometry
+2026-06-30 20:30:07,347 - app - INFO - logger.py:128 - App Shell 窗口已显示，开始异步加载后台组件
+2026-06-30 20:30:07,365 - app - INFO - logger.py:128 - 内存监控器初始化完成
+2026-06-30 20:30:07,546 - app - INFO - logger.py:128 - 线程管理器初始化完成，版本: 1.1.0, 最大线程数: 6, CPU核心数: 8, 内存: 23.69GB
+2026-06-30 20:30:07,547 - app - INFO - logger.py:128 - 文件保存管理器已启动
+2026-06-30 20:30:07,556 - app - INFO - logger.py:128 - 已调度 Tab 设备库启动迁移（单 DB 模式）
+2026-06-30 20:30:07,557 - app - INFO - logger.py:128 - Phase 2 启动步骤全部完成，准备构造主内容
+2026-06-30 20:30:07,704 - app - INFO - logger.py:128 - DataChangeNotifier 初始化完成
+2026-06-30 20:30:07,707 - app - INFO - logger.py:128 - 发布数据仅写入 MessageBody/publish.db，已跳过 global data 库
+2026-06-30 20:30:08,497 - app - INFO - logger.py:128 - DataManager线程池初始化完成，最大线程数: 4 (CPU核心数: 8)
+2026-06-30 20:30:09,035 - app - INFO - logger.py:128 - 页签状态加载成功
+2026-06-30 20:30:09,047 - app - INFO - logger.py:128 - 内存监控已启动
+2026-06-30 20:30:09,111 - app - INFO - logger.py:128 - 页签状态保存成功: C:\Users\dychenb\Desktop\X.tools\pack\dist\config\mqtt_tabs.yaml
+2026-06-30 20:30:09,165 - app - INFO - logger.py:128 - [XiaotaiAI] 小泰AI完整功能初始化成功
+2026-06-30 20:30:09,177 - app - INFO - logger.py:128 - 程序启动时加载发布控制配置: {'decimal_place': '2', 'incremental_value': '1', 'interval': '60', 'publish_mode': '自动', 'step_size': '0.1', 'whole_minute': True}，页签: 冰魄
+2026-06-30 20:30:09,549 - app - INFO - logger.py:128 - 线程池监控线程已启动
+2026-06-30 20:30:09,549 - app - INFO - logger.py:128 - 线程池监控已启动
+2026-07-01 03:16:34,545 - app - WARNING - logger.py:140 - [MAIN_THREAD_STALL] lag=24382188ms (interval=500ms) | workspace=mqtt | tab=0 | title='冰魄' | threads=0/6 | task_q=0
+2026-07-01 08:36:06,577 - app - WARNING - logger.py:140 - [MAIN_THREAD_STALL] lag=19150548ms (interval=500ms) | workspace=mqtt | tab=0 | title='冰魄' | threads=0/6 | task_q=0
+2026-07-01 08:38:37,085 - app - INFO - logger.py:128 - FileOperationManager资源清理完成
+2026-07-01 08:38:37,085 - app - INFO - logger.py:128 - DataManager资源清理完成
+2026-07-01 08:38:37,086 - app - INFO - logger.py:128 - DragDropHandler资源清理完成
+2026-07-01 08:38:37,087 - app - INFO - logger.py:128 - MenuActionHandler资源清理完成
+2026-07-01 08:38:37,142 - app - INFO - logger.py:128 - === 开始清理应用程序资源 ===
+2026-07-01 08:38:37,144 - app - INFO - logger.py:128 - 文件保存队列已刷新
+2026-07-01 08:38:42,145 - app - INFO - logger.py:128 - 内存监控已停止
+2026-07-01 08:38:42,145 - app - INFO - logger.py:128 - 内存监控已停止
+2026-07-01 08:38:42,147 - app - INFO - logger.py:128 - 开始停止线程池监控
+2026-07-01 08:38:42,147 - app - INFO - logger.py:128 - 线程池监控线程已退出
+2026-07-01 08:38:42,147 - app - INFO - logger.py:128 - 监控线程已安全退出
+2026-07-01 08:38:42,147 - app - INFO - logger.py:128 - 线程池监控已停止
+2026-07-01 08:38:42,149 - app - INFO - logger.py:128 - 线程池监控已停止
+2026-07-01 08:38:43,241 - app - INFO - logger.py:128 - 文件保存管理器已停止
+2026-07-01 08:38:43,241 - app - INFO - logger.py:128 - 文件保存管理器已停止
+2026-07-01 08:38:43,246 - app - INFO - logger.py:128 - 全局 L2 刷新服务已停止
+2026-07-01 08:38:43,247 - app - INFO - logger.py:128 - MQTT 客户端资源已清理
+2026-07-01 08:38:43,247 - app - INFO - logger.py:128 - 数据库管理器资源已清理
+2026-07-01 08:38:43,249 - app - INFO - logger.py:128 - 文件信息缓存已清理
+2026-07-01 08:38:43,250 - app - INFO - logger.py:128 - === 应用程序资源清理完成 ===
+2026-07-01 08:38:43,251 - app - INFO - logger.py:128 - === 应用程序退出 ===

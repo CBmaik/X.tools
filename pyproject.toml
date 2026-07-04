@@ -1,0 +1,59 @@
+[project]
+name = "x-tools"
+version = "1.2.2"
+description = "PyQt6 MQTT IoT desktop tool"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+    "pack",
+    "data",
+    "MessageBody",
+    "logs",
+    "auth",
+    "backup",
+    "dist",
+    "build",
+]
+
+[tool.ruff.lint]
+select = ["F401", "F841"]
+
+[tool.vulture]
+exclude = [
+    "pack/",
+    "data/",
+    "MessageBody/",
+    "logs/",
+    "auth/",
+    "backup/",
+    "dist/",
+    "build/",
+    "scripts/",
+]
+min_confidence = 80
+ignore_names = [
+    "pyqtSignal",
+    "pyqtSlot",
+    "pyqtProperty",
+    "*Signal",
+    "*Mixin",
+    "paintEvent",
+    "resizeEvent",
+    "mousePressEvent",
+    "mouseReleaseEvent",
+    "mouseMoveEvent",
+    "keyPressEvent",
+    "closeEvent",
+    "showEvent",
+    "hideEvent",
+    "enterEvent",
+    "leaveEvent",
+    "wheelEvent",
+    "dragEnterEvent",
+    "dropEvent",
+    "contextMenuEvent",
+    "highlightBlock",
+]

@@ -1,0 +1,23 @@
+client_id: mqtt_publisher_1782819950
+gateway_sn: 01070106438WZ0VK1TG0
+password: ''
+port: ''
+publish_control:
+  decimal_place: '2'
+  incremental_value: '1'
+  interval: '60'
+  publish_mode: 自动
+  step_size: '0.1'
+  whole_minute: true
+server: ''
+sub_topics: ''
+subscribe_tip_enabled: true
+subscribe_tip_type: tooltip
+subscribe_topic_config: []
+subscribe_write_map_rows:
+- dst_tag: ''
+  dst_val: ''
+  src_tag: ''
+  src_val: ''
+topic: ''
+username: ''

@@ -1,0 +1,12 @@
+# Runtime dependencies for X.tools (PyQt6 MQTT desktop app)
+PyQt6
+paho-mqtt
+PyYAML
+requests
+psutil
+pycryptodome
+orjson
+openai
+
+# Packaging
+pyinstaller

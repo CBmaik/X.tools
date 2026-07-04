@@ -1,0 +1,61 @@
+{
+  "schema": "xtools.mqtt_publish_benchmark.v1",
+  "recorded_at": "2026-06-29T07:34:03Z",
+  "gap_ms": 5,
+  "gap_sweep": [
+    10,
+    5,
+    0
+  ],
+  "max_devs_per_message": 4,
+  "queue_max": 1024,
+  "runs": [
+    {
+      "device_count": 100,
+      "max_devs_per_message": 4,
+      "wire_message_count": 25,
+      "gap_ms": 10,
+      "queue_max": 1024,
+      "enqueued": 25,
+      "rejected": 0,
+      "enqueue_ms": 0.09,
+      "drain_ms": 270.37,
+      "drain_ok": true,
+      "wire_msgs_per_sec": 93.98,
+      "avg_wire_latency_ms": 10.76,
+      "async_rejected": 0
+    },
+    {
+      "device_count": 100,
+      "max_devs_per_message": 4,
+      "wire_message_count": 25,
+      "gap_ms": 5,
+      "queue_max": 1024,
+      "enqueued": 25,
+      "rejected": 0,
+      "enqueue_ms": 0.09,
+      "drain_ms": 145.15,
+      "drain_ok": true,
+      "wire_msgs_per_sec": 177.3,
+      "avg_wire_latency_ms": 5.59,
+      "async_rejected": 0
+    },
+    {
+      "device_count": 100,
+      "max_devs_per_message": 4,
+      "wire_message_count": 25,
+      "gap_ms": 0,
+      "queue_max": 1024,
+      "enqueued": 25,
+      "rejected": 0,
+      "enqueue_ms": 0.07,
+      "drain_ms": 140.15,
+      "drain_ok": true,
+      "wire_msgs_per_sec": 160.26,
+      "avg_wire_latency_ms": 5.55,
+      "async_rejected": 0
+    }
+  ],
+  "p50_drain_ms": 145.15,
+  "p95_drain_ms": 145.15
+}

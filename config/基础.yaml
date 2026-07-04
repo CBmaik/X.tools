@@ -1,0 +1,52 @@
+card_order:
+- 网关.db
+- 三相微断1.db
+- 三相微断2.db
+- 三相微断3.db
+- 三相微断4.db
+- 三相微断5.db
+- 三相电表1.db
+- 三相电表2.db
+- 三相电表3.db
+- 三相电表4.db
+- 三相电表5.db
+- 单相微断1.db
+- 单相微断2.db
+- 单相微断3.db
+- 单相微断4.db
+- 单相微断5.db
+- 塑壳断路器1.db
+- 塑壳断路器2.db
+- 塑壳断路器3.db
+- 塑壳断路器4.db
+- 塑壳断路器5.db
+client_id: mqtt_publisher_1780449554
+data_retention_size: 50M
+data_storage_enabled: true
+gateway_device_file: 网关.db
+gateway_edgesync_format: json
+gateway_model: vega
+gateway_sn: 01070106MVYGP33Q3W0J
+name: 基础
+password: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4NzA3b2pmZXlwbG5rMnYifQ.qJ1tm74R9LpRUy1JruqCCB1YjYj7knzvx_t89q8MsA4
+port: 1883
+publish_control:
+  correction_info: null
+  decimal_place: '2'
+  incremental_value: 1.6
+  interval: '60'
+  publish_mode: 自动
+  step_size: '0.1'
+  whole_minute: true
+server: test-mqtt.chintx.com
+sub_topics: persistent://aiot/mqtt/iot/8707o/8707ojfeyplnk2v/set
+subscribe_tip_enabled: true
+subscribe_tip_type: tooltip
+subscribe_topic_config: []
+subscribe_write_map_rows:
+- dst_tag: ''
+  dst_val: ''
+  src_tag: ''
+  src_val: ''
+topic: persistent://aiot/mqtt/iot/8707o/8707ojfeyplnk2v/report
+username: 8707ojfeyplnk2v

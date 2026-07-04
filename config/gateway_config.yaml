@@ -1,0 +1,25 @@
+connect_tab: manual
+device_key: 8707onofnqdslcv
+display_content: '认证注册成功
+
+  可点击右上角同步按钮，将以下连接参数写入当前 MQTT 页签配置。
+
+  deviceKey：8707onofnqdslcv
+
+  host：test-mqtt.chintx.com
+
+  port：1883
+
+  clientId：8707onofnqdslcv
+
+  username：8707onofnqdslcv
+
+  password：eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4NzA3b25vZm5xZHNsY3YifQ.G_H1mX1GWgmro2Oo6EcIc_sAfUJFuEKjoiTybCaYVfc
+
+  ReportTopic：persistent://aiot/mqtt/iot/8707o/8707onofnqdslcv/report
+
+  SetTopic：persistent://aiot/mqtt/iot/8707o/8707onofnqdslcv/set'
+gateway_model: VegaGate
+platform_address: https://test-iot-gateway.chintx.com:31191
+prod_secret: yo6exbuwhn
+product_key: 8707o

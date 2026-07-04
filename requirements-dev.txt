@@ -1,0 +1,4 @@
+# Development / CI test dependencies (optional — tests/ suite not checked in).
+pytest
+ruff
+vulture

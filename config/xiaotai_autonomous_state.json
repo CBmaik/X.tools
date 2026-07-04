@@ -1,0 +1,17 @@
+{
+  "last_signature": {
+    "db_ok": true,
+    "work_total": 6,
+    "defect_total": 0,
+    "work_in_progress": 0,
+    "defect_in_progress": 0,
+    "sync_brief": "MQTT 页签 6 个 · 当前「寒酥」 · 未连接",
+    "alm_online": "未连接",
+    "scope_tab": "寒酥",
+    "focused_member": "",
+    "assignee_count": 0,
+    "list_brief": ""
+  },
+  "last_snapshot_at": "2026-06-30T11:03:04",
+  "last_spoken_at": "2026-06-30T11:03:04"
+}
