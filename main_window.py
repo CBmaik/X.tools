@@ -1,13 +1,15 @@
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QTimer, QUrl, QEvent
-from PyQt6.QtGui import QDesktopServices, QIcon
+from PyQt6.QtCore import Qt, QTimer, QEvent
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QApplication
+    QWidget, QHBoxLayout, QVBoxLayout, QLabel, QSplitter, QApplication, QStackedWidget
 )
 from window_base import WindowBase, WindowState
+from main_window_ai_mixin import AiPageMixin
 
-class MainWindow(WindowBase):
+
+class MainWindow(AiPageMixin, WindowBase):
     def __init__(self, app_icon: Optional[QIcon] = None, shell_mode: bool = False):
         super().__init__()
 
@@ -22,18 +24,26 @@ class MainWindow(WindowBase):
         # 添加生命周期标志（修复：防止窗口关闭后回调仍执行）
         self._is_alive = True
         self._stale_mqtt_tab_indices: set[int] = set()
+        self._tray_manager = None
 
         # App Shell 模式相关状态
         self._shell_mode = shell_mode
         self._splash = None
         self._content_built = False
+        self._content_build_started = False
+        self._content_build_sequencer = None
+        self._post_startup_tasks = []
+        self._startup_state = "splash_visible" if shell_mode else "content_building"
 
         if app_icon is not None and not app_icon.isNull():
             self.setWindowIcon(app_icon)
         else:
             try:
-                icon_path = global_path_manager.get_resource_path("creatives/X.tools.png")
-                self.setWindowIcon(QIcon(icon_path))
+                from utils.app_icon import load_app_icon
+
+                fallback_icon = load_app_icon()
+                if not fallback_icon.isNull():
+                    self.setWindowIcon(fallback_icon)
             except Exception as e:
                 self._logger.error(f"Failed to set window icon: {e}")
 
@@ -46,7 +56,7 @@ class MainWindow(WindowBase):
         self._resize_throttle_ms = main_window_resize_throttle_ms()
         self._resize_debounce_timer = QTimer(self)
         self._resize_debounce_timer.setSingleShot(True)
-        self._resize_debounce_timer.timeout.connect(self._execute_resize)
+        self._resize_debounce_timer.timeout.connect(self._execute_window_layout_settle)
 
         self._mqtt_timer_sync_timer = QTimer(self)
         self._mqtt_timer_sync_timer.setSingleShot(True)
@@ -64,22 +74,23 @@ class MainWindow(WindowBase):
             app.installEventFilter(self)
 
         if shell_mode:
-            # 仅显示外壳 + 启动遮罩；重组件由 build_content() 异步构造
             self._install_splash()
         else:
-            # 回退路径：保持原同步初始化行为
             self.build_content()
 
     _MOUSE_FILTER_EVENTS = frozenset({
         QEvent.Type.MouseButtonPress,
         QEvent.Type.MouseMove,
+        QEvent.Type.MouseButtonRelease,
         QEvent.Type.MouseButtonDblClick,
     })
 
     def eventFilter(self, watched, event):
-        """在子控件铺满时仍能命中主窗口边缘缩放，并在客户区内同步边缘悬停光标。"""
         if not getattr(self, '_is_alive', False):
             return False
+
+        if self._xiaotai_chat_handles_key(watched, event):
+            return True
 
         if event.type() not in self._MOUSE_FILTER_EVENTS:
             return False
@@ -90,33 +101,57 @@ class MainWindow(WindowBase):
             return False
 
         et = event.type()
+        global_pos = event.globalPosition().toPoint()
+
         if et == QEvent.Type.MouseButtonPress:
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
             if (self.window_state == WindowState.NORMAL and
-                    event.button() == Qt.MouseButton.LeftButton and
-                    self.try_start_resize_at_global_point(event.globalPosition().toPoint())):
+                    not self._fixed_resize_blocked() and
+                    self.try_start_resize_at_global_point(global_pos)):
                 return True
+            # 武装标题栏拖拽（不吞按下，保证双击最大化/还原）
+            if (self.window_state == WindowState.NORMAL and
+                    self._is_title_bar_chrome_hit(watched, global_pos)):
+                self.arm_title_drag_at_global(global_pos)
             return False
 
         if et == QEvent.Type.MouseMove:
-            if (self.window_state == WindowState.NORMAL and
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                if (
+                    getattr(self, "_title_drag_armed", False)
+                    or self._pending_unsnap
+                    or self.window_state == WindowState.DRAGGING
+                ):
+                    if self.update_title_drag_at_global(global_pos):
+                        return True
+            elif (self.window_state == WindowState.NORMAL and
                     event.buttons() == Qt.MouseButton.NoButton):
-                self.sync_resize_hover_from_global_point(event.globalPosition().toPoint())
+                self.sync_resize_hover_from_global_point(global_pos)
+            return False
+
+        if et == QEvent.Type.MouseButtonRelease:
+            if event.button() == Qt.MouseButton.LeftButton and (
+                getattr(self, "_title_drag_armed", False)
+                or self._pending_unsnap
+                or self.window_state == WindowState.DRAGGING
+            ):
+                # 未超阈值的单击/双击：只清除武装态，不吞 release
+                was_dragging = self.window_state == WindowState.DRAGGING
+                self.end_title_drag()
+                return was_dragging
             return False
 
         if et == QEvent.Type.MouseButtonDblClick:
             if (event.button() == Qt.MouseButton.LeftButton and
-                    self._is_title_bar_double_click(watched, event)):
+                    self._is_title_bar_chrome_hit(watched, global_pos)):
                 self.toggle_chrome_maximize()
                 return True
 
         return False
 
-    def _is_title_bar_double_click(self, watched: QWidget, event) -> bool:
-        """页签栏空白区域双击切换最大化（排除页签、加号钮、窗口控制钮）。"""
-        if self._fixed_resize_blocked():
-            return False
-
-        global_pos = event.globalPosition().toPoint()
+    def _is_title_bar_chrome_hit(self, watched: QWidget, global_pos) -> bool:
+        """页签顶栏空白区（非窗口控件/页签按钮）视为标题栏交互区。"""
         for name in ('mqtt_tab_manager',):
             tab_manager = getattr(self, name, None)
             if tab_manager is None:
@@ -152,29 +187,22 @@ class MainWindow(WindowBase):
         return False
 
     def _install_splash(self) -> None:
-        """Shell 模式下安装启动遮罩。"""
         if not getattr(self, '_is_alive', False):
             return
         try:
             from utils.splash_overlay import SplashOverlay
+            from utils.theme_palette import is_app_dark
 
-            # 遮罩配色尽量跟随当前主题偏好，失败则默认深色
-            dark = True
-            try:
-                from utils.theme_palette import is_app_dark
-
-                dark = is_app_dark()
-            except Exception:
-                dark = True
-            self._splash = SplashOverlay(self, dark=dark)
+            self._splash = SplashOverlay(self, dark=is_app_dark())
         except Exception as e:
-            self._logger.error(f"安装启动遮罩失败: {e}", exc_info=True)
+            self._logger.error(f"Failed to install startup splash: {e}", exc_info=True)
             self._splash = None
 
     def _dismiss_splash(self) -> None:
         """淡出并销毁启动遮罩。"""
         splash = getattr(self, '_splash', None)
         if splash is None:
+            self._reveal_startup_sidebar_chrome()
             return
         self._splash = None
         try:
@@ -185,73 +213,65 @@ class MainWindow(WindowBase):
                 splash.deleteLater()
             except Exception:
                 pass
+        self._reveal_startup_sidebar_chrome()
+
+    def _reveal_startup_sidebar_chrome(self) -> None:
+        """启动页结束后再显示侧栏与折叠按钮，避免盖在 splash 上。"""
+        if not getattr(self, "_is_alive", False):
+            return
+        sidebar = getattr(self, "sidebar", None)
+        if sidebar is not None:
+            sidebar.show()
+            am = getattr(sidebar, "animation_manager", None)
+            if am is not None:
+                am._position_menu_button()
+            elif getattr(sidebar, "menu_btn", None) is not None:
+                sidebar.menu_btn.setVisible(True)
+                sidebar.menu_btn.show()
+                sidebar.menu_btn.raise_()
+        for controls in self._iter_window_controls():
+            reveal = getattr(controls, "reveal_panel_button_if_ready", None)
+            if callable(reveal):
+                reveal()
+
+    def _show_onboarding_if_needed(self) -> bool:
+        """打包首次启动时展示使用引导。返回 True 表示已展示并等待 finished。"""
+        if not getattr(self, "_is_alive", False):
+            return False
+        try:
+            from utils.onboarding_pref import should_show_onboarding
+
+            if not should_show_onboarding():
+                return False
+            from components.onboarding.onboarding_overlay import OnboardingOverlay
+
+            self._onboarding = OnboardingOverlay(self)
+            self._logger.info("Startup: showing first-run onboarding guide")
+            return True
+        except Exception as e:
+            self._logger.error(f"Failed to show onboarding guide: {e}", exc_info=True)
+            self._onboarding = None
+            return False
 
     def build_content(self):
-        """构造核心组件（Sidebar / Tooltip / MqttTabManager / 左侧容器 / 布局 / 主题）。
-
-        shell_mode=True 时由 main.py 在异步初始化完成后调用；
-        shell_mode=False 时由 __init__ 同步调用（回退路径）。
-        """
+        """Build core content through the startup content sequencer."""
         if not getattr(self, '_is_alive', False):
             return
-        if getattr(self, '_content_built', False):
+        if getattr(self, '_content_built', False) or getattr(self, '_content_build_started', False):
             return
-        self._content_built = True
-
+        self._content_build_started = True
+        self._startup_state = "content_building"
         try:
-            from sidebar import Sidebar
-            from utils.mqtt_tab_manager import MqttTabManager
-            from utils.left_container.container_manager import LeftContainerManager
+            from utils.startup_bootstrap import ContentBuildSequencer
 
-            self.sidebar = Sidebar(self)
-            self.sidebar.setStyleSheet(self._style_manager.get_style('window', 'sidebar'))
-
-            from tooltip import Tooltip
-            self.tooltip = Tooltip(self)
-
-            self.right_container = QWidget(self)
-            self.right_container.setObjectName("right_container")
-            self.right_container.setStyleSheet(self._style_manager.get_style('window', 'right_container'))
-
-            right_layout = QVBoxLayout(self.right_container)
-            right_layout.setSpacing(0)
-            right_layout.setContentsMargins(0, 0, 0, 0)
-
-            self.mqtt_tab_manager = MqttTabManager(self.right_container, tooltip=self.tooltip, main_window=self)
-
-            self.left_container_manager = LeftContainerManager(self, self.tooltip, self.mqtt_tab_manager)
-
-            right_layout.addWidget(self.mqtt_tab_manager)
-
-            self.setup_layout()
-
-            from utils.app_theme_manager import global_app_theme_manager
-            from utils.theme_applier import apply_app_theme
-
-            global_app_theme_manager.effective_theme_changed.connect(
-                self._on_effective_theme_changed
-            )
-            apply_app_theme(self)
-
-            # shell 模式下 showEvent 早于 build_content，mark_window_shown 被跳过；
-            # 内容就位后补触发首屏设备列表加载（等价于原非 shell 流程里 showEvent 做的事）。
-            lcm = getattr(self, 'left_container_manager', None)
-            if lcm is not None and not getattr(lcm, '_window_shown', False):
-                lcm.mark_window_shown()
-
-            # 内容就位后淡出启动遮罩
-            self._dismiss_splash()
-
-            # shell 模式下 showEvent 已跳过这些延迟同步，内容就位后补跑一次
-            QTimer.singleShot(100, self._ensure_tab_styles_applied)
-            QTimer.singleShot(100, self._sync_window_chrome)
-            QTimer.singleShot(100, self._sync_mqtt_timers)
-
-            # 非关键组件继续延迟初始化
-            QTimer.singleShot(100, self.init_non_critical_components)
+            self._content_build_sequencer = ContentBuildSequencer(self, parent=self)
+            if getattr(self, '_shell_mode', False):
+                self._content_build_sequencer.start()
+            else:
+                self._content_build_sequencer.run_to_completion()
         except Exception as e:
-            self._logger.error(f"初始化核心组件失败: {e}", exc_info=True)
-            # 出错也要消除遮罩，避免卡在加载态
+            self._logger.error(f"Core content initialization failed: {e}", exc_info=True)
+            self._startup_state = "startup_failed"
             self._dismiss_splash()
 
     def init_non_critical_components(self):
@@ -264,35 +284,72 @@ class MainWindow(WindowBase):
             self.mqtt_status_manager = MqttStatusManager(self, self.mqtt_tab_manager, self.left_container_manager)
             self.mqtt_status_manager.sync_from_main_window(self)
 
+            # 活动页签首次展示且完全无数据时引导网关注册
+            mqtt_tm = getattr(self, "mqtt_tab_manager", None)
+            prompt = getattr(mqtt_tm, "maybe_prompt_gateway_setup", None) if mqtt_tm else None
+            if callable(prompt):
+                prompt(delay_ms=100)
+
             from utils.observability import install_main_thread_watchdog, register_main_window
 
             register_main_window(self)
             install_main_thread_watchdog(QApplication.instance())
 
-            try:
-                from utils.xiaotai.bootstrap import (
-                    install_xiaotai_floating_icon,
-                    install_xiaotai_ui_controller,
-                )
-                self.xiaotai_floating_icon = install_xiaotai_floating_icon(self, show_default=False)
-                self._xiaotai_chat = install_xiaotai_ui_controller(self, self.xiaotai_floating_icon)
-                self.xiaotai_floating_icon.clicked.connect(self._xiaotai_chat.toggle)
-                self._logger.info("[XiaotaiAI] 小泰AI完整功能初始化成功")
-            except Exception as xiaotai_exc:
-                self._logger.error(f"初始化小泰AI失败: {xiaotai_exc}", exc_info=True)
+            self._ensure_xiaotai_chrome()
+            QTimer.singleShot(800, self._maybe_start_ai_autonomous)
         except Exception as e:
             self._logger.error(f"初始化非关键组件失败: {e}", exc_info=True)
 
-    def _on_effective_theme_changed(self, _theme: str) -> None:
-        """主题切换：仅刷新活动页签工作区，其余页签在切换时补刷。"""
-        # #region agent log
+    def _ensure_xiaotai_chrome(self, force: bool = False) -> None:
+        """创建悬浮小泰并初始化聊天/自主控制器（幂等）。"""
+        from components.common.xiaotai_floating_preferences import is_xiaotai_enabled
+
+        if not force and not is_xiaotai_enabled():
+            return
+        existing = getattr(self, "ai_floating_icon", None)
+        if existing is not None:
+            try:
+                if getattr(existing, "is_alive", lambda: True)():
+                    return
+            except RuntimeError:
+                pass
+            self.ai_floating_icon = None
+            # 旧图标已销毁时同步丢掉聊天/自主控制器，避免锚到僵尸对象
+            old_chat = getattr(self, "_xiaotai_chat", None)
+            if old_chat is not None:
+                try:
+                    old_chat.shutdown()
+                except Exception:
+                    pass
+                self._xiaotai_chat = None
+            old_auto = getattr(self, "_xiaotai_autonomous", None)
+            if old_auto is not None:
+                try:
+                    old_auto.stop()
+                except Exception:
+                    pass
+                self._xiaotai_autonomous = None
+                self._ai_autonomous_started = False
         try:
-            import json, time
-            with open("debug-b36b03.log", "a", encoding="utf-8") as _f:
-                _f.write(json.dumps({"sessionId": "b36b03", "timestamp": int(time.time() * 1000), "location": "main_window.py:_on_effective_theme_changed", "message": "theme_changed_handler", "data": {"theme": _theme}, "hypothesisId": "A", "runId": "post-fix"}) + "\n")
-        except Exception:
-            pass
-        # #endregion
+            from components.common.xiaotai_floating_icon import XiaotaiFloatingIcon
+
+            self.ai_floating_icon = XiaotaiFloatingIcon(self, host=self)
+            self.ai_floating_icon.clicked.connect(self._toggle_xiaotai_chat)
+            self.ai_floating_icon.show()
+            icon = self.ai_floating_icon
+            QTimer.singleShot(
+                0,
+                lambda: icon.apply_saved_placement()
+                if getattr(icon, "is_alive", lambda: False)()
+                else None,
+            )
+            self.ai_floating_icon.raise_()
+            self._init_ai_page_state()
+        except Exception as e:
+            self._logger.error(f"初始化小泰 AI 失败: {e}", exc_info=True)
+
+    def _on_effective_theme_changed(self, _theme: str) -> None:
+        """主题切换：壳层瞬间 + 可见页优先；AI/小泰在 Phase C 异步刷新。"""
         if not getattr(self, "_is_alive", False):
             return
 
@@ -305,6 +362,15 @@ class MainWindow(WindowBase):
         from utils.theme_applier import apply_app_theme
 
         apply_app_theme(self, scope="auto")
+
+    def _catch_up_stale_theme_if_needed(self) -> None:
+        """侧栏/页签切换时统一补刷 stale 主题。"""
+        try:
+            from utils.theme_applier import catch_up_stale_theme
+
+            catch_up_stale_theme(self)
+        except Exception:
+            pass
 
     def _refresh_stale_mqtt_tab_if_needed(self) -> None:
         mqtt_tm = getattr(self, "mqtt_tab_manager", None)
@@ -338,7 +404,9 @@ class MainWindow(WindowBase):
         try:
             main_layout = QHBoxLayout(self)
             main_layout.setSpacing(0)
-            main_layout.setContentsMargins(0, 0, 0, 0)
+            # margins synced by WindowBase._sync_chrome_content_margins
+            pad = self._chrome_shadow_pad() if hasattr(self, '_chrome_shadow_pad') else 0
+            main_layout.setContentsMargins(pad, pad, pad, pad)
 
             main_layout.addWidget(self.sidebar)
 
@@ -360,28 +428,252 @@ class MainWindow(WindowBase):
             right_width = max(100, self.width() - self.left_container_fixed_width - 40)
             main_splitter.setSizes([self.left_container_fixed_width, right_width])
 
-            main_layout.addWidget(main_splitter)
+            from components.alm.http.alm_task_scheduler import AlmTaskScheduler
+
+            # Shared ALM/BI background scheduler (private pool, max 4).
+            self._alm_task_scheduler = AlmTaskScheduler(parent=self)
+
+            self.content_stack = QStackedWidget(self)
+            self.content_stack.addWidget(main_splitter)  # 0 = MQTT workspace
+
+            # Perf / ALM 延后到首次打开或 splash 关闭后预热，缩短启动页主线程冻结
+            self.perf_workspace = None
+            self.perf_panel = None
+            self._perf_placeholder = QWidget(self)
+            perf_layout = QVBoxLayout(self._perf_placeholder)
+            perf_layout.setContentsMargins(0, 0, 0, 0)
+            perf_hint = QLabel("页面性能将在首次打开时加载…", self._perf_placeholder)
+            perf_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            perf_layout.addWidget(perf_hint)
+            self.content_stack.addWidget(self._perf_placeholder)  # 1 = perf placeholder
+
+            self.alm_workspace = None
+            self._alm_placeholder = QWidget(self)
+            alm_layout = QVBoxLayout(self._alm_placeholder)
+            alm_layout.setContentsMargins(0, 0, 0, 0)
+            alm_hint = QLabel("ALM 工作区将在首次打开时加载…", self._alm_placeholder)
+            alm_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            alm_layout.addWidget(alm_hint)
+            self.content_stack.addWidget(self._alm_placeholder)  # 2 = ALM placeholder
+
+            # BI is lazy-created on first sidebar open to keep MQTT startup light.
+            self.bi_workspace = None
+            self._bi_placeholder = QWidget(self)
+            ph_layout = QVBoxLayout(self._bi_placeholder)
+            ph_layout.setContentsMargins(0, 0, 0, 0)
+            ph_hint = QLabel("BI 工作区将在首次打开时加载…", self._bi_placeholder)
+            ph_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ph_layout.addWidget(ph_hint)
+            self.content_stack.addWidget(self._bi_placeholder)  # 3 = BI placeholder
+
+            self.test_mgmt_workspace = None
+            self._test_mgmt_placeholder = QWidget(self)
+            tm_layout = QVBoxLayout(self._test_mgmt_placeholder)
+            tm_layout.setContentsMargins(0, 0, 0, 0)
+            tm_hint = QLabel("测试管理将在首次打开时加载…", self._test_mgmt_placeholder)
+            tm_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tm_layout.addWidget(tm_hint)
+            self.content_stack.addWidget(self._test_mgmt_placeholder)  # 4 = test_mgmt
+            main_layout.addWidget(self.content_stack)
 
             # 分割线 handle 延迟高亮：使用可复用过滤器
             from utils.splitter_hover_filter import SplitterHandleHoverFilter
             self._main_splitter_hover_filter = SplitterHandleHoverFilter(main_splitter, vertical=False)
 
-            self.sidebar.set_mqtt_icon_clicked_callback(
-                lambda: self.mqtt_tab_manager.tab_page_switcher.show_mqtt_page(
-                    self.mqtt_tab_manager
-                )
-            )
-            self.sidebar.set_active_button('mqtt')
-            self.sidebar.download_icon.clicked.connect(
-                lambda: QDesktopServices.openUrl(
-                    QUrl("https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=1e5sb146-278d-48f2-9bcf-17bf793aafdf")
-                )
-            )
+            from utils.right_panel_collapse_manager import RightPanelCollapseManager
 
+            self.right_panel_collapse_manager = RightPanelCollapseManager(self)
+
+            self.update_window_corner_chrome(force=True)
+
+            self.sidebar.set_mqtt_icon_clicked_callback(self._show_mqtt_workspace)
+            self.sidebar.set_perf_icon_clicked_callback(self._show_perf_workspace)
+            self.sidebar.set_alm_icon_clicked_callback(self._show_alm_workspace)
+            self.sidebar.set_bi_icon_clicked_callback(self._show_bi_workspace)
+            self.sidebar.set_test_mgmt_icon_clicked_callback(self._show_test_mgmt_workspace)
+            self.sidebar.set_active_button('mqtt')
             self.mqtt_tab_manager.tab_changed.connect(self.on_tab_changed)
 
         except Exception as e:
             self._logger.error(f'设置窗口布局失败: {e}')
+
+    def _show_mqtt_workspace(self) -> None:
+        stack = getattr(self, "content_stack", None)
+        if stack is not None:
+            stack.setCurrentIndex(0)
+        mqtt_tm = getattr(self, "mqtt_tab_manager", None)
+        if mqtt_tm is not None:
+            mqtt_tm.tab_page_switcher.show_mqtt_page(mqtt_tm)
+        self.sidebar.set_active_button("mqtt")
+        sync = getattr(self, "_sync_window_chrome", None)
+        if callable(sync):
+            sync()
+        self._catch_up_stale_theme_if_needed()
+
+    def _show_perf_workspace(self) -> None:
+        workspace = self._ensure_perf_workspace()
+        stack = getattr(self, "content_stack", None)
+        if stack is not None and workspace is not None:
+            stack.setCurrentWidget(workspace)
+        if workspace is not None:
+            workspace.refresh_install_state()
+            if hasattr(workspace, "on_shown"):
+                workspace.on_shown()
+        self.sidebar.set_active_button("perf")
+        sync = getattr(self, "_sync_window_chrome", None)
+        if callable(sync):
+            sync()
+        self._catch_up_stale_theme_if_needed()
+
+    def _ensure_perf_workspace(self):
+        """Lazy-create PerfWorkspace on first use."""
+        workspace = getattr(self, "perf_workspace", None) or getattr(self, "perf_panel", None)
+        if workspace is not None:
+            return workspace
+        from components.perf.perf_workspace import PerfWorkspace
+
+        stack = getattr(self, "content_stack", None)
+        if stack is None:
+            return None
+        workspace = PerfWorkspace(self)
+        self.perf_workspace = workspace
+        self.perf_panel = workspace
+        placeholder = getattr(self, "_perf_placeholder", None)
+        if placeholder is not None:
+            idx = stack.indexOf(placeholder)
+            stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+            self._perf_placeholder = None
+            if idx >= 0:
+                stack.insertWidget(idx, workspace)
+            else:
+                stack.addWidget(workspace)
+        else:
+            stack.addWidget(workspace)
+        return workspace
+
+    def _show_alm_workspace(self) -> None:
+        workspace = self._ensure_alm_workspace()
+        stack = getattr(self, "content_stack", None)
+        if stack is not None and workspace is not None:
+            stack.setCurrentWidget(workspace)
+        if workspace is not None and hasattr(workspace, "on_shown"):
+            workspace.on_shown()
+        self.sidebar.set_active_button("alm")
+        sync = getattr(self, "_sync_window_chrome", None)
+        if callable(sync):
+            sync()
+        self._catch_up_stale_theme_if_needed()
+
+    def _ensure_alm_workspace(self):
+        """Lazy-create AlmWorkspace on first use."""
+        workspace = getattr(self, "alm_workspace", None)
+        if workspace is not None:
+            return workspace
+        from components.alm.alm_workspace import AlmWorkspace
+
+        stack = getattr(self, "content_stack", None)
+        if stack is None:
+            return None
+        workspace = AlmWorkspace(self)
+        self.alm_workspace = workspace
+        if self._tray_manager is not None:
+            workspace._tray_manager = self._tray_manager
+            online = getattr(workspace, "_alm_online_state", None)
+            if isinstance(online, bool):
+                self._tray_manager.set_alm_online_status(online)
+        placeholder = getattr(self, "_alm_placeholder", None)
+        if placeholder is not None:
+            idx = stack.indexOf(placeholder)
+            stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+            self._alm_placeholder = None
+            if idx >= 0:
+                stack.insertWidget(idx, workspace)
+            else:
+                stack.addWidget(workspace)
+        else:
+            stack.addWidget(workspace)
+        return workspace
+
+    def _ensure_bi_workspace(self):
+        """Lazy-create BiWorkspace on first use."""
+        workspace = getattr(self, "bi_workspace", None)
+        if workspace is not None:
+            return workspace
+        from components.bi.bi_workspace import BiWorkspace
+
+        stack = getattr(self, "content_stack", None)
+        if stack is None:
+            return None
+        workspace = BiWorkspace(self)
+        self.bi_workspace = workspace
+        placeholder = getattr(self, "_bi_placeholder", None)
+        if placeholder is not None:
+            idx = stack.indexOf(placeholder)
+            stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+            self._bi_placeholder = None
+            if idx >= 0:
+                stack.insertWidget(idx, workspace)
+            else:
+                stack.addWidget(workspace)
+        else:
+            stack.addWidget(workspace)
+        return workspace
+
+    def _show_bi_workspace(self) -> None:
+        workspace = self._ensure_bi_workspace()
+        stack = getattr(self, "content_stack", None)
+        if stack is not None and workspace is not None:
+            stack.setCurrentWidget(workspace)
+        if workspace is not None and hasattr(workspace, "on_shown"):
+            workspace.on_shown()
+        self.sidebar.set_active_button("bi")
+        sync = getattr(self, "_sync_window_chrome", None)
+        if callable(sync):
+            sync()
+        self._catch_up_stale_theme_if_needed()
+
+    def _show_test_mgmt_workspace(self) -> None:
+        workspace = self._ensure_test_mgmt_workspace()
+        stack = getattr(self, "content_stack", None)
+        if stack is not None and workspace is not None:
+            stack.setCurrentWidget(workspace)
+        if workspace is not None and hasattr(workspace, "on_shown"):
+            workspace.on_shown()
+        self.sidebar.set_active_button("test_mgmt")
+        sync = getattr(self, "_sync_window_chrome", None)
+        if callable(sync):
+            sync()
+        self._catch_up_stale_theme_if_needed()
+
+    def _ensure_test_mgmt_workspace(self):
+        """Lazy-create TestMgmtWorkspace on first use."""
+        workspace = getattr(self, "test_mgmt_workspace", None)
+        if workspace is not None:
+            return workspace
+        from components.test_mgmt.test_mgmt_workspace import TestMgmtWorkspace
+
+        stack = getattr(self, "content_stack", None)
+        if stack is None:
+            return None
+        workspace = TestMgmtWorkspace(self)
+        workspace.apply_theme()
+        self.test_mgmt_workspace = workspace
+        placeholder = getattr(self, "_test_mgmt_placeholder", None)
+        if placeholder is not None:
+            idx = stack.indexOf(placeholder)
+            stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+            self._test_mgmt_placeholder = None
+            if idx >= 0:
+                stack.insertWidget(idx, workspace)
+            else:
+                stack.addWidget(workspace)
+        else:
+            stack.addWidget(workspace)
+        return workspace
 
     def _resolve_mqtt_tab_title(self, fallback: str = '') -> str:
         mqtt_tm = getattr(self, 'mqtt_tab_manager', None)
@@ -443,25 +735,57 @@ class MainWindow(WindowBase):
             defer_on_main_thread(_deferred_tab_side_effects)
 
             self._refresh_stale_mqtt_tab_if_needed()
+            self._catch_up_stale_theme_if_needed()
 
         except Exception as e:
             self._logger.error(f'处理页签切换事件失败: {e}')
 
+    def set_tray_manager(self, manager) -> None:
+        """安装系统托盘管理器，并同步到 ALM 工作区（在线状态圆点）。"""
+        self._tray_manager = manager
+        alm = getattr(self, "alm_workspace", None)
+        if alm is not None:
+            alm._tray_manager = manager
+
     def showEvent(self, event):
         try:
             super().showEvent(event)
-            left_mgr = getattr(self, 'left_container_manager', None)
-            if left_mgr is not None:
-                left_mgr.mark_window_shown()
             sidebar = getattr(self, 'sidebar', None)
-            if sidebar is not None and getattr(sidebar, 'menu_btn', None):
-                sidebar.menu_btn.setVisible(True)
-                sidebar.menu_btn.show()
-                sidebar.menu_btn.raise_()
+            if sidebar is not None:
+                am = getattr(sidebar, 'animation_manager', None)
+                # splash / 启动构建期间不显示菜单按钮
+                splash = getattr(self, '_splash', None)
+                state = getattr(self, '_startup_state', None)
+                early = splash is not None or state in (
+                    "splash_visible",
+                    "content_building",
+                )
+                if am is not None and not early:
+                    am._position_menu_button()
+                elif am is None and getattr(sidebar, 'menu_btn', None) and not early:
+                    sidebar.menu_btn.setVisible(True)
+                    sidebar.menu_btn.show()
+                    sidebar.menu_btn.raise_()
+                if not early:
+                    for controls in self._iter_window_controls():
+                        reveal = getattr(controls, "reveal_panel_button_if_ready", None)
+                        if callable(reveal):
+                            reveal()
 
             # shell 模式下内容尚未构造，跳过依赖 tab/sidebar 的延迟刷新
             if not getattr(self, '_content_built', False):
                 return
+            if getattr(self, '_startup_state', None) not in ("main_ready", "post_startup"):
+                return
+
+            # 托盘恢复后：补刷 ALM 在隐藏期间积压的 UI
+            alm = getattr(self, "alm_workspace", None)
+            if (
+                alm is not None
+                and getattr(alm, "_alm_tray_poll_ui_dirty", False)
+                and hasattr(alm, "_refresh_alm_ui_after_tray_poll")
+            ):
+                alm._refresh_alm_ui_after_tray_poll()
 
             # 新增：延迟确保标签页样式正确显示
             # 原因：load_tab_state() 是异步操作，可能在窗口显示后才完成
@@ -499,10 +823,29 @@ class MainWindow(WindowBase):
         """同步页签栏上的窗口控制按钮与主窗口真实状态。"""
         if not getattr(self, '_is_alive', False):
             return
-        tab_manager = getattr(self, 'mqtt_tab_manager', None)
-        controls = getattr(tab_manager, 'window_controls', None) if tab_manager else None
-        if controls is not None:
+        for controls in self._iter_window_controls():
             controls.sync_maximize_button()
+            sync_sidebar = getattr(controls, "sync_sidebar_button", None)
+            if callable(sync_sidebar):
+                sync_sidebar()
+        # 侧栏收起态：切页后将展开钮抬到最前（挂在主窗口，不依赖 MQTT left_container）
+        sidebar = getattr(self, "sidebar", None)
+        am = getattr(sidebar, "animation_manager", None) if sidebar is not None else None
+        if am is not None and getattr(am, "is_collapsed", False):
+            am._position_menu_button()
+
+    def _iter_window_controls(self):
+        """MQTT / 页面性能各自一套 WindowControls。"""
+        seen = set()
+        tab_manager = getattr(self, 'mqtt_tab_manager', None)
+        mqtt_controls = getattr(tab_manager, 'window_controls', None) if tab_manager else None
+        if mqtt_controls is not None:
+            seen.add(id(mqtt_controls))
+            yield mqtt_controls
+        workspace = getattr(self, "perf_workspace", None) or getattr(self, "perf_panel", None)
+        perf_controls = getattr(workspace, "window_controls", None) if workspace else None
+        if perf_controls is not None and id(perf_controls) not in seen:
+            yield perf_controls
 
     def _schedule_mqtt_timer_sync(self) -> None:
         """WindowStateChange 时合并 MQTT 定时器同步，避免最大化瞬间阻塞 UI。"""
@@ -512,35 +855,133 @@ class MainWindow(WindowBase):
             return
         timer.start(getattr(self, '_resize_throttle_ms', 50))
 
+    def _schedule_window_layout_settle(self) -> None:
+        """合并 maximize/resize 后的布局收尾（splitter / 侧栏 / 双表）。"""
+        timer = getattr(self, "_resize_debounce_timer", None)
+        if timer is None:
+            self._execute_window_layout_settle()
+            return
+        timer.start(getattr(self, "_resize_throttle_ms", 88))
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
-            if getattr(self, 'main_splitter', None):
-                self._resize_debounce_timer.start(self._resize_throttle_ms)
+            self._schedule_window_layout_settle()
             self._schedule_mqtt_timer_sync()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         self._sync_mqtt_timers()
+        # 缩到托盘：切换 ALM 后台轮询模式
+        if getattr(self, "_tray_manager", None) is not None and not self.isVisible():
+            alm = getattr(self, "alm_workspace", None)
+            scheduler = getattr(alm, "_alm_background_scheduler", None) if alm is not None else None
+            if scheduler is not None:
+                try:
+                    scheduler.on_tray_hidden()
+                except Exception:
+                    pass
+                try:
+                    scheduler._poke_gui_loop()
+                except Exception:
+                    pass
+                try:
+                    scheduler.request_poll_if_overdue("tray-hide")
+                except Exception:
+                    pass
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if getattr(self, 'main_splitter', None):
-            self._resize_debounce_timer.start(self._resize_throttle_ms)
+        splash = getattr(self, '_splash', None)
+        if splash is not None:
+            try:
+                splash.setGeometry(self.rect())
+                splash.raise_()
+            except Exception:
+                pass
+        onboarding = getattr(self, '_onboarding', None)
+        if onboarding is not None:
+            try:
+                onboarding.setGeometry(self.rect())
+                onboarding.raise_()
+            except Exception:
+                pass
+        # 热路径仅折叠态侧栏按钮；展开态在 settle 中 reposition
+        sidebar = getattr(self, 'sidebar', None)
+        am = getattr(sidebar, 'animation_manager', None) if sidebar is not None else None
+        if am is not None and am.is_collapsed:
+            am._position_menu_button()
+        self._schedule_window_layout_settle()
 
     def _execute_resize(self):
-        """实际执行 Splitter 尺寸调整"""
+        """兼容旧名：实际走窗口布局 settle。"""
+        self._execute_window_layout_settle()
+
+    def _execute_window_layout_settle(self):
+        """状态稳定后：splitter + 侧栏按钮 + 可见双表几何/操作列。"""
         splitter = getattr(self, 'main_splitter', None)
-        if not splitter:
+        if splitter is not None:
+            rpc = getattr(self, "right_panel_collapse_manager", None)
+            if rpc is not None and rpc.is_collapsed:
+                rpc.enforce_collapsed_sizes()
+            else:
+                right_width = max(100, self.width() - self.left_container_fixed_width - 40)
+                splitter.setSizes([self.left_container_fixed_width, right_width])
+
+        sidebar = getattr(self, "sidebar", None)
+        am = getattr(sidebar, "animation_manager", None) if sidebar is not None else None
+        if am is not None:
+            try:
+                am._position_menu_button()
+            except Exception:
+                pass
+
+        self._settle_visible_action_columns()
+        icon = getattr(self, "ai_floating_icon", None)
+        if icon is not None:
+            try:
+                if not icon.is_desktop_floating():
+                    icon.clamp_in_parent()
+                icon.raise_()
+            except RuntimeError:
+                pass
+        if hasattr(self, "_relayout_xiaotai_popups"):
+            self._relayout_xiaotai_popups()
+
+    def _settle_visible_action_columns(self) -> None:
+        """最大化/还原后重建视口内操作列并同步双表几何。"""
+        try:
+            from components.table.fixed_action_column_container import (
+                FixedActionColumnContainer,
+            )
+        except Exception:
             return
-        right_width = max(100, self.width() - self.left_container_fixed_width - 40)
-        splitter.setSizes([self.left_container_fixed_width, right_width])
+        try:
+            containers = self.findChildren(FixedActionColumnContainer)
+        except RuntimeError:
+            return
+        for container in containers:
+            try:
+                if not container.isVisible():
+                    continue
+                schedule = getattr(container, "schedule_resync", None)
+                if callable(schedule):
+                    schedule(rebuild_actions=True)
+                else:
+                    container.resync_geometry(rebuild_actions=True)
+            except RuntimeError:
+                continue
 
     def on_splitter_moved(self, pos, index):
         if not self.main_splitter:
             return
 
         try:
+            rpc = getattr(self, "right_panel_collapse_manager", None)
+            if rpc is not None and rpc.is_collapsed:
+                rpc.enforce_collapsed_sizes()
+                return
+
             sizes = self.main_splitter.sizes()
             if len(sizes) < 2:
                 return
@@ -571,9 +1012,28 @@ class MainWindow(WindowBase):
 
     def closeEvent(self, event):
         try:
+            tray = getattr(self, "_tray_manager", None)
+            if tray is not None and tray.handle_close_event(event):
+                if hasattr(self, "_on_hidden_to_tray"):
+                    self._on_hidden_to_tray()
+                return
+
+            # 托盘「退出」或 close_to_tray=False 可能已在 handle_close_event 里 cleanup
+            if not getattr(self, "_is_alive", False) or getattr(
+                self, "_runtime_resources_shutdown", False
+            ):
+                event.accept()
+                return
+
             mqtt_tm = getattr(self, 'mqtt_tab_manager', None)
             if mqtt_tm:
                 mqtt_tm.save_tab_state()
+            alm = getattr(self, "alm_workspace", None)
+            if alm is not None and hasattr(alm, "_persist_alm_filter_state"):
+                try:
+                    alm._persist_alm_filter_state(immediate=True)
+                except Exception:
+                    pass
             self.cleanup()
             super().closeEvent(event)
             QApplication.instance().quit()
@@ -588,6 +1048,30 @@ class MainWindow(WindowBase):
     def cleanup(self):
         # 先设置生命周期标志（修复：阻止后续延迟回调执行）
         self._is_alive = False
+        self._runtime_resources_shutdown = True
+
+        tray = getattr(self, "_tray_manager", None)
+        if tray is not None:
+            try:
+                icon = getattr(tray, "_tray", None)
+                if icon is not None:
+                    icon.hide()
+            except Exception:
+                pass
+
+        if hasattr(self, "_shutdown_ai_runtime_resources"):
+            try:
+                self._shutdown_ai_runtime_resources()
+            except Exception as e:
+                self._logger.error(f"清理小泰 AI 失败: {e}")
+
+        rpc = getattr(self, "right_panel_collapse_manager", None)
+        if rpc is not None:
+            try:
+                rpc.ensure_expanded()
+            except Exception:
+                pass
+            self.right_panel_collapse_manager = None
 
         # 销毁启动遮罩（若仍存在）
         splash = getattr(self, '_splash', None)
@@ -595,6 +1079,14 @@ class MainWindow(WindowBase):
             self._splash = None
             try:
                 splash.deleteLater()
+            except Exception:
+                pass
+
+        onboarding = getattr(self, '_onboarding', None)
+        if onboarding is not None:
+            self._onboarding = None
+            try:
+                onboarding.deleteLater()
             except Exception:
                 pass
 
@@ -613,6 +1105,57 @@ class MainWindow(WindowBase):
                 except TypeError:
                     pass
 
+            perf_workspace = getattr(self, "perf_workspace", None) or getattr(
+                self, "perf_panel", None
+            )
+            if perf_workspace is not None:
+                try:
+                    perf_workspace.cleanup()
+                except Exception as e:
+                    self._logger.error(f"清理性能工作区失败: {e}")
+                self.perf_workspace = None
+                self.perf_panel = None
+
+            # BI first so its loaders disconnect before shared scheduler cancel.
+            bi_workspace = getattr(self, "bi_workspace", None)
+            if bi_workspace is not None:
+                try:
+                    bi_workspace.cleanup()
+                except Exception as e:
+                    self._logger.error(f"清理 BI 工作区失败: {e}")
+                self.bi_workspace = None
+
+            test_mgmt_workspace = getattr(self, "test_mgmt_workspace", None)
+            if test_mgmt_workspace is not None:
+                try:
+                    test_mgmt_workspace.cleanup()
+                except Exception as e:
+                    self._logger.error(f"清理测试管理工作区失败: {e}")
+                self.test_mgmt_workspace = None
+
+            alm_workspace = getattr(self, "alm_workspace", None)
+            if alm_workspace is not None:
+                try:
+                    alm_workspace.cleanup()
+                except Exception as e:
+                    self._logger.error(f"清理 ALM 工作区失败: {e}")
+                self.alm_workspace = None
+
+            scheduler = getattr(self, "_alm_task_scheduler", None)
+            if scheduler is not None:
+                try:
+                    scheduler.cancel_tasks()
+                    scheduler.shutdown(wait_ms=1500)
+                except Exception as e:
+                    self._logger.error(f"清理 ALM 任务调度器失败: {e}")
+                self._alm_task_scheduler = None
+            try:
+                from components.alm.http.alm_task_scheduler import shutdown_fallback_scheduler
+
+                shutdown_fallback_scheduler(wait_ms=1500)
+            except Exception as e:
+                self._logger.error(f"清理 fallback 任务调度器失败: {e}")
+
             self._cleanup_manager("sidebar", "Sidebar")
 
             for attr, label in (
@@ -626,6 +1169,7 @@ class MainWindow(WindowBase):
             self.init_manager = None
             self.right_container = None
             self.main_splitter = None
+            self.content_stack = None
 
             super().cleanup()
 

@@ -1,4 +1,3 @@
-from PyQt6.QtCore import QTimer
 from utils.qt_main_thread import run_on_main_thread
 
 
@@ -136,9 +135,19 @@ class PointsTableRenderer:
 
         except RuntimeError:
             self._safe_enable_updates()
+            self.table._is_rendering = False
+            try:
+                self.table.render_completed.emit()
+            except Exception:
+                pass
         except Exception as e:
             global_logger.error(f"fill_data 失败: {e}", exc_info=True)
             self._safe_enable_updates()
+            self.table._is_rendering = False
+            try:
+                self.table.render_completed.emit()
+            except Exception:
+                pass
 
     def _on_render_complete(self):
         """渲染完成后的批量设置"""

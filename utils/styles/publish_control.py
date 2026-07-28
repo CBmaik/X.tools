@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from utils.design_tokens import color, font_stack, input_border_default, input_border_focus, radius
+from utils.design_tokens import color, font_stack, input_border_default, radius
 
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:

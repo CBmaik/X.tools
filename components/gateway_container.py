@@ -1,11 +1,12 @@
 from html import escape
+import re
 
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
+    QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
     QTextEdit, QSizePolicy, QWidget, QFrame,
 )
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QIcon, QPixmap, QShowEvent
+from PyQt6.QtGui import QIcon, QShowEvent
 from components.form_widget import FormWidget
 from components.toggle_switch import ToggleSwitch
 from components.mqtt.mqtt_action_button import MqttActionButton
@@ -104,6 +105,7 @@ class GatewayContainer(ModalDialog):
         try:
             sm = global_style_manager
             self.setStyleSheet(sm.get_style('window', 'gateway_container'))
+            self.invalidate_rounded_shell()
             if hasattr(self, '_chrome_header'):
                 self._chrome_header.apply_theme()
             section_bg = "background: transparent;"
@@ -111,14 +113,9 @@ class GatewayContainer(ModalDialog):
             self._update_tab_button_styles(getattr(self, '_connect_tab', 'manual'))
             self.cancel_btn.setStyleSheet(sm.get_style('gateway_dialog', 'btn_link'))
             if hasattr(self, 'close_btn') and self.close_btn:
-                try:
-                    self.close_btn.setStyleSheet(sm.get_style('gateway_dialog', 'close_button'))
-                    from utils.path_manager import global_path_manager
-                    icon_name = "close_icon.svg" if sm.is_dark_mode else "close_icon_dark.svg"
-                    icon_path = global_path_manager.get_icon_path(icon_name)
-                    self.close_btn.setIcon(QIcon(QPixmap(icon_path)))
-                except Exception:
-                    pass
+                from components.dialogs.dialog_chrome import apply_gateway_close_button_theme
+
+                apply_gateway_close_button_theme(self.close_btn)
             self.display_area.setStyleSheet(sm.get_style('gateway_dialog', 'result_panel'))
             self.top_container.setStyleSheet(sm.get_style('gateway_dialog', 'result_top_bar'))
             self.sync_button.setStyleSheet(sm.get_style('gateway_dialog', 'sync_icon_btn'))
@@ -195,18 +192,9 @@ class GatewayContainer(ModalDialog):
         title_button_layout.addStretch()
         
         # 添加关闭按钮（图标按钮）
-        self.close_btn = QPushButton()
-        self.close_btn.setObjectName("GatewayCloseBtn")
-        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        from utils.path_manager import global_path_manager
-        icon_name = "close_icon.svg" if global_style_manager.is_dark_mode else "close_icon_dark.svg"
-        icon_path = global_path_manager.get_icon_path(icon_name)
-        self.close_btn.setIcon(QIcon(QPixmap(icon_path)))
-        self.close_btn.setIconSize(QSize(16, 16))
-        self.close_btn.setStyleSheet(
-            global_style_manager.get_style('gateway_dialog', 'close_button')
-        )
-        self.close_btn.clicked.connect(self.reject)
+        from components.dialogs.dialog_chrome import make_gateway_close_button
+
+        self.close_btn = make_gateway_close_button(self.reject, parent=self)
         title_button_layout.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         
         # 将标题按钮容器添加到主布局
@@ -360,6 +348,9 @@ class GatewayContainer(ModalDialog):
         self.result_text.setStyleSheet(
             global_style_manager.get_style('gateway_dialog', 'result_text')
         )
+        from components.scrollbar_helper import install_custom_scrollbars
+
+        install_custom_scrollbars(self.result_text)
         # 设置大小策略，使其能够垂直扩展
         self.result_text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         
@@ -443,24 +434,35 @@ class GatewayContainer(ModalDialog):
         else:
             self.result_text.clear()
     
+    def _sync_platform_address_to(self, target_form) -> None:
+        """将另一套表单当前平台地址同步到目标表单（Tab 切换时保持一致）。"""
+        source = (
+            self.form_widget
+            if target_form is self.auto_form_widget
+            else self.auto_form_widget
+        )
+        address = source.get_value('platform_address')
+        if address:
+            target_form.set_value('platform_address', address)
+
     def _apply_connect_tab(self, tab: str):
         """切换手动/自动连接 Tab 并更新表单可见性与样式。"""
-        self._connect_tab = 'auto' if tab == 'auto' else 'manual'
-        if self._connect_tab == 'auto':
+        next_tab = 'auto' if tab == 'auto' else 'manual'
+        if next_tab == 'auto':
+            self._sync_platform_address_to(self.auto_form_widget)
+            self._connect_tab = 'auto'
             self.auto_form_container.show()
             self.manual_form_container.hide()
             self._update_tab_button_styles('auto')
             self.update_gateway_sn()
             cached_config = self.config_manager.load_config() or {}
-            if cached_config.get('platform_address'):
-                self.auto_form_widget.set_value(
-                    'platform_address', cached_config['platform_address']
-                )
             if cached_config.get('gateway_model') in GATEWAY_MODEL_OPTIONS:
                 self.auto_form_widget.set_value(
                     'gateway_model', cached_config['gateway_model']
                 )
         else:
+            self._sync_platform_address_to(self.form_widget)
+            self._connect_tab = 'manual'
             self.manual_form_container.show()
             self.auto_form_container.hide()
             self._update_tab_button_styles('manual')
@@ -520,7 +522,7 @@ class GatewayContainer(ModalDialog):
         )
         
         # 自动连接表单字段
-        # 添加gateway_sn展示字段（双击或右侧按钮复制）
+        # 添加gateway_sn展示字段（双击或右侧按钮复制，左侧按钮编辑）
         self.auto_form_widget.add_field(
             field_name='gateway_sn',
             field_type='copyable_line_edit',
@@ -528,10 +530,12 @@ class GatewayContainer(ModalDialog):
             required=False,
             placeholder='自动获取网关SN',
             readonly=True,
+            show_edit_button=True,
         )
         gateway_sn_field = self.auto_form_widget.fields.get('gateway_sn')
         if gateway_sn_field is not None:
             gateway_sn_field.copied.connect(self._on_gateway_sn_copied)
+            gateway_sn_field.editCommitted.connect(self._on_gateway_sn_edit_committed)
 
         self.auto_form_widget.add_field(
             field_name='gateway_model',
@@ -748,11 +752,17 @@ class GatewayContainer(ModalDialog):
         try:
             form_values = self.get_form_values()
             auto_values = self.auto_form_widget.get_all_values()
-            for key in ('platform_address', 'gateway_model'):
-                if auto_values.get(key):
-                    form_values[key] = auto_values[key]
+            connect_tab = getattr(self, '_connect_tab', 'manual')
+            # 平台地址以当前可见 Tab 为准，避免自动表单旧值覆盖手动修改
+            if connect_tab == 'auto':
+                address = auto_values.get('platform_address')
+                if address:
+                    form_values['platform_address'] = address
+            # gateway_model 仅存在于自动表单
+            if auto_values.get('gateway_model'):
+                form_values['gateway_model'] = auto_values['gateway_model']
 
-            form_values['connect_tab'] = getattr(self, '_connect_tab', 'manual')
+            form_values['connect_tab'] = connect_tab
             
             # 获取展示内容
             display_content = self.result_text.toPlainText()
@@ -839,6 +849,41 @@ class GatewayContainer(ModalDialog):
         tooltip = self._get_tooltip()
         if tooltip:
             tooltip.show_tooltip('已复制 Gateway SN', status='success')
+
+    @staticmethod
+    def _validate_gateway_sn(text: str) -> tuple[bool, str]:
+        clean_text = (text or '').strip()
+        if not clean_text:
+            return False, 'Gateway SN 不能为空'
+        if len(clean_text) != 20:
+            return False, f'长度错误：请输入 20 位字符，当前 {len(clean_text)} 位'
+        if not re.match(r'^[a-zA-Z0-9]{20}$', clean_text):
+            return False, '格式错误：只能包含字母和数字'
+        return True, ''
+
+    def _on_gateway_sn_edit_committed(self, new_sn: str) -> None:
+        valid, message = self._validate_gateway_sn(new_sn)
+        gateway_sn_field = self.auto_form_widget.fields.get('gateway_sn')
+
+        if not valid:
+            ConfirmDialog.show_warning(self, '警告', message)
+            if gateway_sn_field is not None:
+                gateway_sn_field.enter_edit_mode()
+            return
+
+        current_sn = (self.config_manager.get_current_tab_gateway_sn() or '').strip()
+        if new_sn == current_sn:
+            return
+
+        if not self.config_manager.save_current_tab_gateway_sn(new_sn):
+            ConfirmDialog.show_warning(self, '警告', 'Gateway SN 保存失败，请重试')
+            if gateway_sn_field is not None:
+                gateway_sn_field.setText(current_sn)
+            return
+
+        tooltip = self._get_tooltip()
+        if tooltip:
+            tooltip.show_tooltip('Gateway SN 已保存', status='success')
 
     def _get_tooltip(self):
         from utils.app_tooltip import resolve_tooltip

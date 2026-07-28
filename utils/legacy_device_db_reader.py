@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from utils.logger import global_logger
 
 
 def read_legacy_device_db(file_path: str, **kwargs) -> dict:

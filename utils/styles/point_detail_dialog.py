@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from utils.design_tokens import color
-
-
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
-    elevated = color("surface-elevated", dark=True)
     return {
-            'dialog': f"QDialog {{ background-color: {elevated}; }}",
+            'dialog': "QDialog { background-color: transparent; border: none; }",
             'title': """color: rgba(255, 255, 255, 0.95);
 font-size: 16px;
 font-weight: 600;

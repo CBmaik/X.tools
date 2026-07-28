@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Literal
 
-from PyQt6.QtWidgets import QLineEdit, QPushButton, QWidget
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QWidget
 
 from utils.style_manager import global_style_manager
 from utils.theme_palette import main_splitter_stylesheet, page_surface_stylesheet, splitter_handle_stylesheet
@@ -26,6 +28,31 @@ class _ThemeRefreshContext:
     table_view_style: str
     status_bar_style: str
     status_bar_roles: dict[str, str]
+
+
+def _refresh_themed_descendants_chunked(root, ctx, *, mode: str = "targeted") -> None:
+    """分片刷新子控件主题，避免单次遍历阻塞主线程。"""
+    from utils.runtime_tuning import theme_refresh_widget_budget
+
+    budget = theme_refresh_widget_budget()
+    state = {"offset": 0}
+
+    def _step() -> None:
+        try:
+            offset, total = refresh_themed_descendants(
+                root,
+                ctx,
+                mode=mode,
+                widget_budget=budget,
+                offset=state["offset"],
+            )
+        except RuntimeError:
+            return
+        state["offset"] = offset
+        if offset < total:
+            QTimer.singleShot(0, _step)
+
+    _step()
 
 
 def _build_theme_refresh_context() -> _ThemeRefreshContext:
@@ -128,11 +155,102 @@ def _apply_global_widget_style_constants() -> None:
     )
 
 
+
+def _refresh_alm_theme_caches() -> None:
+    """重建 ALM 全局 QSS/绘制色缓存（须在 workspace.apply_theme 之前）。
+
+    Checklist（新代码）：禁止模块级 color() 冻结；paint/QSS 工厂调用时读 tokens。
+    Smoke：侧栏外观切换 → ALM 表/成员/筛选 → BI 卡片 → MQTT 活动页+切页签
+    → 确认框/详情弹窗 → 悬停提示/小泰气泡。
+    """
+    try:
+        from utils.app_theme_manager import global_app_theme_manager
+        effective = getattr(global_app_theme_manager, "effective_theme", "dark")
+    except Exception:
+        effective = 'dark'
+    try:
+        from components.alm.http.alm_list_styles import (
+            install_alm_table_tooltip_style,
+            refresh_alm_theme_styles,
+        )
+        refresh_alm_theme_styles(effective)
+        install_alm_table_tooltip_style()
+    except Exception:
+        pass
+    try:
+        from components.alm.ui.alm_table_row_paint import refresh_alm_table_row_paint_colors
+        refresh_alm_table_row_paint_colors()
+    except Exception:
+        pass
+    try:
+        from components.alm.ui.alm_test_plan_percent_bar_cell import (
+            refresh_test_plan_percent_bar_paint_colors,
+        )
+        refresh_test_plan_percent_bar_paint_colors()
+    except Exception:
+        pass
+
+
+WorkspaceKind = Literal["mqtt", "alm", "bi", "perf", "test_mgmt", "none"]
+ALL_WORKSPACE_KINDS: tuple[WorkspaceKind, ...] = ("mqtt", "alm", "bi", "perf", "test_mgmt")
+
+
+def _visible_workspace_kind(main_window) -> WorkspaceKind:
+    """根据 content_stack 当前页判定可见工作区。"""
+    stack = getattr(main_window, "content_stack", None)
+    if stack is None:
+        return "none"
+    try:
+        current = stack.currentWidget()
+    except RuntimeError:
+        return "none"
+    if current is None:
+        return "none"
+    if current is getattr(main_window, "alm_workspace", None):
+        return "alm"
+    if current is getattr(main_window, "bi_workspace", None):
+        return "bi"
+    if current is getattr(main_window, "perf_workspace", None) or current is getattr(
+        main_window, "perf_panel", None
+    ):
+        return "perf"
+    if current is getattr(main_window, "test_mgmt_workspace", None):
+        return "test_mgmt"
+    # index 0 = MQTT main splitter；BI placeholder 仍算 bi 未构建 → none/mqtt
+    try:
+        idx = stack.currentIndex()
+    except RuntimeError:
+        return "none"
+    if idx == 0:
+        return "mqtt"
+    if idx == 1:
+        return "perf"
+    if idx == 2:
+        return "alm"
+    if idx == 3:
+        return "bi" if getattr(main_window, "bi_workspace", None) is not None else "none"
+    if idx == 4:
+        return (
+            "test_mgmt"
+            if getattr(main_window, "test_mgmt_workspace", None) is not None
+            else "none"
+        )
+    return "none"
+
+
+def _stale_workspace_kinds(main_window) -> set[str]:
+    stale = getattr(main_window, "_stale_workspace_kinds", None)
+    if not isinstance(stale, set):
+        stale = set()
+        main_window._stale_workspace_kinds = stale
+    return stale
+
+
 def _apply_chrome_theme(main_window) -> None:
-    """窗口壳层：主窗口、侧栏、右侧容器、分割条（与工作区无关）。"""
+    """A0：窗口壳层 only（不含 ALM/BI/Perf/MQTT 工作区深刷）。"""
     sm = global_style_manager
 
-    from utils.theme_styles import main_window_chrome_stylesheet
+    _refresh_alm_theme_caches()
 
     main_window.update_window_corner_chrome(force=True)
 
@@ -143,7 +261,10 @@ def _apply_chrome_theme(main_window) -> None:
 
     menu_btn = getattr(sidebar, "menu_btn", None) if sidebar is not None else None
     if menu_btn is not None:
-        menu_btn.setStyleSheet(sm.get_style("button", "settings"))
+        menu_btn.setStyleSheet(sm.get_style("button", "sidebar_menu"))
+        apply_theme = getattr(menu_btn, "apply_theme", None)
+        if callable(apply_theme):
+            apply_theme()
 
     right_container = getattr(main_window, "right_container", None)
     if right_container is not None:
@@ -155,6 +276,63 @@ def _apply_chrome_theme(main_window) -> None:
         hover_filter = getattr(main_window, "_main_splitter_hover_filter", None)
         if hover_filter is not None:
             hover_filter.refresh_theme()
+
+
+def _apply_workspace_theme(
+    main_window,
+    kind: WorkspaceKind,
+    *,
+    mode: str = "visible",
+) -> None:
+    """刷新指定工作区。mode=visible|full。"""
+    if kind == "mqtt":
+        _apply_mqtt_workspace_theme(main_window, active_tab_only=(mode != "full"))
+        return
+    if kind == "alm":
+        ws = getattr(main_window, "alm_workspace", None)
+        if ws is not None and hasattr(ws, "apply_theme"):
+            try:
+                ws.apply_theme(mode=mode)
+            except TypeError:
+                ws.apply_theme()
+        return
+    if kind == "bi":
+        ws = getattr(main_window, "bi_workspace", None)
+        if ws is not None and hasattr(ws, "apply_theme"):
+            ws.apply_theme()
+        return
+    if kind == "perf":
+        ws = getattr(main_window, "perf_workspace", None) or getattr(
+            main_window, "perf_panel", None
+        )
+        if ws is not None and hasattr(ws, "apply_theme"):
+            ws.apply_theme()
+        return
+    if kind == "test_mgmt":
+        ws = getattr(main_window, "test_mgmt_workspace", None)
+        if ws is not None and hasattr(ws, "apply_theme"):
+            ws.apply_theme()
+
+
+def catch_up_stale_theme(main_window) -> None:
+    """侧栏/页签切换时：补刷当前可见且标记为 stale 的工作区。"""
+    if main_window is None or not getattr(main_window, "_is_alive", False):
+        return
+    kind = _visible_workspace_kind(main_window)
+    stale = _stale_workspace_kinds(main_window)
+    if kind != "none" and kind in stale:
+        with stylesheet_batch():
+            _apply_workspace_theme(main_window, kind, mode="visible")
+        stale.discard(kind)
+    if kind == "mqtt":
+        catch_up = getattr(main_window, "_refresh_stale_mqtt_tab_if_needed", None)
+        if callable(catch_up):
+            catch_up()
+    if kind == "alm":
+        ws = getattr(main_window, "alm_workspace", None)
+        catch_up = getattr(ws, "_catch_up_stale_alm_table_theme", None)
+        if callable(catch_up):
+            catch_up()
 
 
 def _apply_mqtt_workspace_theme(main_window, *, active_tab_only: bool) -> None:
@@ -179,6 +357,19 @@ def _apply_mqtt_workspace_theme(main_window, *, active_tab_only: bool) -> None:
     _refresh_mqtt_page_surfaces(main_window, active_only=active_tab_only)
     _refresh_device_detail_surfaces(main_window, active_only=active_tab_only)
 
+    from components.table_core_abstract import refresh_table_views_under
+
+    mqtt_tm = getattr(main_window, "mqtt_tab_manager", None)
+    if mqtt_tm is not None:
+        refresh_table_views_under(mqtt_tm)
+        page_container = getattr(mqtt_tm, "page_container", None)
+        if page_container is not None:
+            refresh_table_views_under(page_container)
+    lcm = getattr(main_window, "left_container_manager", None)
+    if lcm is not None:
+        left = lcm.get_left_container()
+        refresh_table_views_under(left)
+
 
 def refresh_active_mqtt_workspace(main_window) -> None:
     """仅刷新当前活动 MQTT 页签工作区（页签切换补刷，不触及窗口壳层）。"""
@@ -189,69 +380,198 @@ def refresh_active_mqtt_workspace(main_window) -> None:
         ctx = _build_theme_refresh_context()
         _apply_mqtt_workspace_theme(main_window, active_tab_only=True)
         for root in _theme_widget_roots(main_window, "mqtt"):
-            refresh_themed_descendants(root, ctx, mode="targeted", widget_budget=-1)
+            _refresh_themed_descendants_chunked(root, ctx, mode="targeted")
 
 
 def apply_app_theme(main_window, *, scope: ThemeScope = "auto") -> None:
-    """应用主题。
+    """可视优先主题应用：A0 壳层 → A1 可见页 → B 隐藏区分片 → C 弹窗/AI。
 
     scope:
-        auto — 刷新 MQTT 工作区（默认）
-        full — 刷新全部 MQTT 页签
-        shell — 仅窗口壳层（侧栏/分割条等）
-        mqtt — 强制刷新 MQTT 工作区
+        auto/mqtt — 默认路径（MQTT 仅活动页签；隐藏工作区异步）
+        full — MQTT 全页签 + 隐藏工作区也尽快补刷
+        shell — 仅 A0 壳层
     """
     if main_window is None:
         return
 
-    from utils.rounded_tooltip import dismiss_app_hover_tooltip, dismiss_large_hover_text
+    from utils.logger import global_logger
+    from utils.rounded_tooltip import (
+        dismiss_app_hover_tooltip,
+        dismiss_large_hover_text,
+        dismiss_table_cell_tooltip,
+    )
 
     dismiss_app_hover_tooltip()
     dismiss_large_hover_text()
+    dismiss_table_cell_tooltip()
 
     if scope == "auto":
         scope = "mqtt"
 
-    with stylesheet_batch():
-        _apply_global_widget_style_constants()
-        _apply_chrome_theme(main_window)
+    gen = int(getattr(main_window, "_theme_apply_gen", 0) or 0) + 1
+    main_window._theme_apply_gen = gen
 
-        if scope == "shell":
-            _refresh_open_dialogs(main_window)
-            from components.status_bar_detail_popup import refresh_status_bar_detail_theme
+    visible = _visible_workspace_kind(main_window)
+    stale = _stale_workspace_kinds(main_window)
+    # 非当前可见工作区标记 stale，由切页 catch-up 或 Phase B 补刷
+    for kind in ALL_WORKSPACE_KINDS:
+        if kind != visible:
+            # 仅标记已构建的工作区
+            if kind == "mqtt":
+                stale.add(kind)
+            elif kind == "alm" and getattr(main_window, "alm_workspace", None) is not None:
+                stale.add(kind)
+            elif kind == "bi" and getattr(main_window, "bi_workspace", None) is not None:
+                stale.add(kind)
+            elif kind == "perf" and (
+                getattr(main_window, "perf_workspace", None) is not None
+                or getattr(main_window, "perf_panel", None) is not None
+            ):
+                stale.add(kind)
+            elif kind == "test_mgmt" and getattr(
+                main_window, "test_mgmt_workspace", None
+            ) is not None:
+                stale.add(kind)
 
-            refresh_status_bar_detail_theme()
+    t0 = time.perf_counter()
+
+    # ── A0 Shell（同步、短临界区）──
+    main_window.setUpdatesEnabled(False)
+    try:
+        with stylesheet_batch():
+            _apply_global_widget_style_constants()
+            _apply_chrome_theme(main_window)
+    finally:
+        main_window.setUpdatesEnabled(True)
+
+    a0_ms = (time.perf_counter() - t0) * 1000
+    global_logger.debug(
+        f"theme.a0_shell_ms={a0_ms:.1f} visible={visible} gen={gen}"
+    )
+
+    if scope == "shell":
+        _refresh_open_dialogs(main_window)
+        from components.status_bar_detail_popup import refresh_status_bar_detail_theme
+
+        refresh_status_bar_detail_theme()
+        return
+
+    ctx = _build_theme_refresh_context()
+    active_only = scope != "full"
+
+    def _alive_same_gen() -> bool:
+        return (
+            getattr(main_window, "_is_alive", False)
+            and int(getattr(main_window, "_theme_apply_gen", 0) or 0) == gen
+        )
+
+    def _phase_a1() -> None:
+        if not _alive_same_gen():
             return
-
-        ctx = _build_theme_refresh_context()
-        active_only = scope != "full"
-
-        if scope in ("mqtt", "full"):
-            try:
-                _apply_mqtt_workspace_theme(main_window, active_tab_only=active_only)
-            except Exception:
-                from utils.logger import global_logger
-                global_logger.exception("刷新 MQTT 工作区主题失败")
-
+        t1 = time.perf_counter()
         try:
-            for root in _theme_widget_roots(main_window, scope):
-                refresh_themed_descendants(root, ctx, mode="targeted", widget_budget=-1)
+            with stylesheet_batch():
+                if visible != "none":
+                    _apply_workspace_theme(
+                        main_window,
+                        visible,
+                        mode="visible" if active_only else "full",
+                    )
+                    stale.discard(visible)
+                # MQTT 活动页签时顺带刷 themed descendants（仅 mqtt 根）
+                if visible == "mqtt":
+                    for root in _theme_widget_roots(main_window, "mqtt"):
+                        _refresh_themed_descendants_chunked(root, ctx, mode="targeted")
         except Exception:
-            from utils.logger import global_logger
-            global_logger.exception("刷新子控件主题失败")
+            global_logger.exception(f"主题切换 A1 可见工作区失败 kind={visible}")
+        a1_ms = (time.perf_counter() - t1) * 1000
+        global_logger.debug(
+            f"theme.a1_visible_ms={a1_ms:.1f} kind={visible} gen={gen}"
+        )
+        QTimer.singleShot(0, _phase_b)
 
+    def _phase_b() -> None:
+        if not _alive_same_gen():
+            return
+        t1 = time.perf_counter()
+        try:
+            # 分片补刷隐藏工作区（每次一个 kind，让出事件循环）
+            pending = [k for k in ALL_WORKSPACE_KINDS if k in stale]
+            if not pending:
+                QTimer.singleShot(0, _phase_c)
+                return
+
+            kind = pending[0]
+
+            def _do_one() -> None:
+                if not _alive_same_gen():
+                    return
+                try:
+                    with stylesheet_batch():
+                        _apply_workspace_theme(
+                            main_window,
+                            kind,
+                            mode="full" if scope == "full" else "visible",
+                        )
+                    stale.discard(kind)
+                except Exception:
+                    global_logger.exception(f"主题切换 B 隐藏工作区失败 kind={kind}")
+                    stale.discard(kind)
+                remaining = [k for k in ALL_WORKSPACE_KINDS if k in stale]
+                if remaining:
+                    QTimer.singleShot(0, _phase_b)
+                else:
+                    b_ms = (time.perf_counter() - t1) * 1000
+                    global_logger.debug(f"theme.b_hidden_ms={b_ms:.1f} gen={gen}")
+                    QTimer.singleShot(0, _phase_c)
+
+            QTimer.singleShot(0, _do_one)
+        except Exception:
+            global_logger.exception("主题切换 Phase B 失败")
+            QTimer.singleShot(0, _phase_c)
+
+    def _phase_c() -> None:
+        if not _alive_same_gen():
+            return
+        t2 = time.perf_counter()
         try:
             _refresh_open_dialogs(main_window)
         except Exception:
-            from utils.logger import global_logger
             global_logger.exception("刷新弹窗主题失败")
-
         try:
             from components.status_bar_detail_popup import refresh_status_bar_detail_theme
+
             refresh_status_bar_detail_theme()
         except Exception:
-            from utils.logger import global_logger
             global_logger.exception("刷新状态栏详情弹窗主题失败")
+        try:
+            from utils.rounded_tooltip import refresh_hover_tooltip_theme
+
+            refresh_hover_tooltip_theme()
+        except Exception:
+            global_logger.exception("刷新悬停提示主题失败")
+        # 小泰 / AI 页：从主窗口同步路径挪到此处
+        try:
+            apply_ai = getattr(main_window, "_apply_ai_page_theme", None)
+            if callable(apply_ai):
+                apply_ai()
+        except Exception:
+            global_logger.exception("刷新 AI 页主题失败")
+        try:
+            from utils.xiaotai_pointed_tooltip import refresh_xiaotai_pointed_tooltip_theme
+
+            refresh_xiaotai_pointed_tooltip_theme()
+        except Exception:
+            global_logger.exception("刷新小泰气泡主题失败")
+
+        c_ms = (time.perf_counter() - t2) * 1000
+        total_ms = (time.perf_counter() - t0) * 1000
+        global_logger.debug(
+            f"theme.c_misc_ms={c_ms:.1f} total_ms={total_ms:.1f} gen={gen}"
+        )
+
+    QTimer.singleShot(0, _phase_a1)
+
 
 
 def _refresh_mqtt_page_surfaces(main_window, *, active_only: bool = False) -> None:
@@ -280,12 +600,18 @@ def _refresh_mqtt_page_surfaces(main_window, *, active_only: bool = False) -> No
         mqtt_page = page_data.get("mqtt_page")
         if isinstance(mqtt_page, QWidget):
             mqtt_page.setStyleSheet(sm.get_style("mqtt_page", "page"))
-            from PyQt6.QtWidgets import QLabel
 
-            content = mqtt_page.findChild(QWidget, "MqttMainContent")
+            # 优先从 page_data 取引用，避免 findChild 遍历控件树
+            content = page_data.get("mqtt_main_content")
+            if not isinstance(content, QWidget):
+                content = mqtt_page.findChild(QWidget, "MqttMainContent")
             if content is not None:
                 content.setStyleSheet(sm.get_style("mqtt_page", "right_content_container"))
-            title = mqtt_page.findChild(QLabel, "MqttConfigTitle")
+
+            from PyQt6.QtWidgets import QLabel
+            title = page_data.get("mqtt_config_title")
+            if not isinstance(title, QLabel):
+                title = mqtt_page.findChild(QLabel, "MqttConfigTitle")
             if title is not None:
                 title.setStyleSheet(sm.get_style("mqtt_page", "config_label"))
 
@@ -316,21 +642,30 @@ def _refresh_mqtt_page_surfaces(main_window, *, active_only: bool = False) -> No
 
         LogContainerUI.apply_theme(page_data)
 
-        pill_style = sm.get_style("mqtt_page", "log_toggle_pill")
-        tab_container = page_data.get("tab_container")
-        if isinstance(tab_container, QWidget) and pill_style:
-            from PyQt6.QtWidgets import QPushButton
+        toggle_style = sm.get_style("mqtt_page", "log_status_toggle")
+        log_toggle = page_data.get("log_toggle")
+        if log_toggle is None:
+            tab_container = page_data.get("tab_container")
+            if isinstance(tab_container, QWidget) and toggle_style:
+                from PyQt6.QtWidgets import QPushButton
 
+                toggles = tab_container.findChildren(QPushButton, "MqttLogToggle")
+                log_toggle = toggles[0] if toggles else None
+        if log_toggle is not None and toggle_style:
             try:
                 from sip import isdeleted
             except ImportError:
                 isdeleted = None
-
-            for pill in tab_container.findChildren(QPushButton, "MqttLogTogglePill"):
-                if isdeleted is not None and isdeleted(pill):
-                    continue
+            if isdeleted is None or not isdeleted(log_toggle):
                 try:
-                    pill.setStyleSheet(pill_style)
+                    log_toggle.setStyleSheet(toggle_style)
+                    from utils.log.log_panel_visibility import sync_log_toggle_ui
+
+                    sync_log_toggle_ui(
+                        log_toggle,
+                        visible=bool(page_data.get("is_log_container_visible", False)),
+                        ready=bool(page_data.get("log_panel_ready", False)),
+                    )
                 except RuntimeError:
                     pass
 
@@ -376,7 +711,46 @@ def _refresh_device_detail_surfaces(
         if not isinstance(other_page, QWidget):
             continue
         other_page.setStyleSheet(page_surface_stylesheet(radius=other_radius))
+        # 子 surface（测点/事件/服务页 PageSurface）直接 setStyleSheet 未进注册表，单独刷新
+        for surface_widget in other_page.findChildren(QWidget, "PageSurface"):
+            try:
+                surface_widget.setStyleSheet(page_surface_stylesheet())
+            except RuntimeError:
+                continue
         _refresh_themed_registry(other_page)
+        _refresh_inline_edit_combos(other_page)
+
+
+def _refresh_inline_edit_combos(root) -> None:
+    """刷新表格内嵌下拉（ValueEdit / 服务测点选择器）箭头与胶囊色。"""
+    try:
+        from components.value_edit_widget import ValueEditWidget
+    except Exception:
+        ValueEditWidget = None  # type: ignore[misc, assignment]
+    try:
+        from components.service_points_multi_selector import ServicePointsMultiSelector
+    except Exception:
+        ServicePointsMultiSelector = None  # type: ignore[misc, assignment]
+
+    widgets = []
+    if ValueEditWidget is not None:
+        try:
+            widgets.extend(root.findChildren(ValueEditWidget))
+        except RuntimeError:
+            pass
+    if ServicePointsMultiSelector is not None:
+        try:
+            widgets.extend(root.findChildren(ServicePointsMultiSelector))
+        except RuntimeError:
+            pass
+    for widget in widgets:
+        apply_fn = getattr(widget, "apply_theme", None)
+        if not callable(apply_fn):
+            continue
+        try:
+            apply_fn()
+        except RuntimeError:
+            continue
 
 
 def _checkbox_style() -> str:
@@ -389,18 +763,24 @@ def _refresh_open_dialogs(main_window) -> None:
     """主题切换时刷新仍打开的弹窗。"""
     from PyQt6.QtWidgets import QApplication, QDialog
 
-    candidates = []
-    if main_window is not None:
-        candidates.extend(main_window.findChildren(QDialog))
+    seen_ids: set[int] = set()
+    candidates: list = []
+
+    # 优先从 topLevelWidgets 收集可见弹窗（含独立窗口）
     app = QApplication.instance()
     if app is not None:
         for w in app.topLevelWidgets():
-            if isinstance(w, QDialog) and w not in candidates:
+            if isinstance(w, QDialog) and w.isVisible():
                 candidates.append(w)
+                seen_ids.add(id(w))
+
+    # 兜底：主窗口内嵌弹窗（通常已被 topLevelWidgets 覆盖）
+    if main_window is not None:
+        for dlg in main_window.findChildren(QDialog):
+            if id(dlg) not in seen_ids and dlg.isVisible():
+                candidates.append(dlg)
 
     for dlg in candidates:
-        if not dlg.isVisible():
-            continue
         apply_fn = getattr(dlg, "apply_theme", None)
         if not callable(apply_fn):
             continue

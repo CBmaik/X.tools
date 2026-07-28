@@ -1,5 +1,4 @@
 from PyQt6.QtWidgets import QComboBox
-from PyQt6.QtCore import Qt
 from utils.style_manager import global_style_manager
 
 class CustomComboBox(QComboBox):

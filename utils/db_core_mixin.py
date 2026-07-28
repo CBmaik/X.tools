@@ -2,7 +2,6 @@
 
 import os
 import sqlite3
-import threading
 import time
 
 from utils.config_manager import global_config_manager

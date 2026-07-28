@@ -1,29 +1,23 @@
 from PyQt6.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QSize
-from PyQt6.QtGui import QIcon, QPixmap
-from datetime import datetime
+from PyQt6.QtCore import Qt, QTimer
 
-from utils.style_manager import global_style_manager
-from utils.path_manager import global_path_manager
-from utils.theme_palette import required_field_label_html
 from components.trimmed_line_edit import TrimmedLineEdit
 from components.custom_combo_box import CustomComboBox
 from components.value_edit_widget import ValueEditWidget
-from components.dialogs.base_dialog import ModalDialog
-from components.dialogs.dialog_chrome import install_dialog_chrome, DialogHeaderBar
+from components.common.close_x_button import CloseXButton
+from components.dialogs.detail_dialog_base import DetailDialogBase
 
 
-class PointDetailDialog(ModalDialog):
+class PointDetailDialog(DetailDialogBase):
 
-    data_saved = pyqtSignal(dict)
+    _DIALOG_TITLE = "测点详情"
+    _THEME_ERROR_MSG = "刷新测点详情弹窗主题失败"
 
     SYNC_STRATEGY_MAP = {
         'loop': '周期',
@@ -38,49 +32,10 @@ class PointDetailDialog(ModalDialog):
         "• 自动发布模式下，按各测点 loop 周期分组调度（界面显示「上报策略」）"
     )
 
-    _LABEL_MIN_WIDTH = 88
-
-    @classmethod
-    def _pd_style(cls, name: str, fallback: str = "") -> str:
-        return global_style_manager.get_style("point_detail_dialog", name, fallback)
-
-    def _create_field_label(self, text: str, required: bool = False) -> QLabel:
-        label = QLabel(self)
-        if required:
-            label.setText(required_field_label_html(text))
-        else:
-            label.setText(text)
-        label.setStyleSheet(self._pd_style("form_label"))
-        label.setMinimumWidth(self._LABEL_MIN_WIDTH)
-        label.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
-        return label
-
-    def _create_form_row(self, label_text: str, widget: QWidget, required: bool = False) -> QWidget:
-        row = QWidget(self)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-        layout.addWidget(self._create_field_label(label_text, required), 0)
-        layout.addWidget(widget, 1)
-        return row
-
-    def _apply_input_style(self, widget: QWidget) -> None:
-        style = self._pd_style("form_input")
-        if style:
-            widget.setStyleSheet(style)
-
     def _apply_combo_style(self, combo: CustomComboBox) -> None:
-        style = self._pd_style("form_combo")
+        style = self._style("form_combo")
         if style:
             combo.setStyleSheet(style)
-
-    def _section_header(self, title: str) -> QLabel:
-        header = QLabel(title, self)
-        header.setObjectName("PointDetailSectionHeader")
-        header.setStyleSheet(self._pd_style("section_header"))
-        return header
 
     def _create_hint_icon(self, tooltip: str) -> QPushButton:
         btn = QPushButton("?", self)
@@ -90,7 +45,7 @@ class PointDetailDialog(ModalDialog):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         btn.setToolTip(tooltip)
-        style = self._pd_style("sync_hint_icon")
+        style = self._style("sync_hint_icon")
         if style:
             btn.setStyleSheet(style)
         return btn
@@ -100,7 +55,7 @@ class PointDetailDialog(ModalDialog):
     ) -> QWidget:
         row = QWidget(self)
         row.setObjectName("PointDetailSectionHeaderRow")
-        row_style = self._pd_style("section_header_row")
+        row_style = self._style("section_header_row")
         if row_style:
             row.setStyleSheet(row_style)
 
@@ -110,7 +65,7 @@ class PointDetailDialog(ModalDialog):
 
         header = QLabel(title, row)
         header.setObjectName("PointDetailSectionHeader")
-        label_style = self._pd_style("section_header_label") or self._pd_style(
+        label_style = self._style("section_header_label") or self._style(
             "section_header"
         )
         if label_style:
@@ -125,134 +80,17 @@ class PointDetailDialog(ModalDialog):
 
     def __init__(self, parent=None, point_data=None):
         super().__init__(parent)
-        
+
         self.original_data = {}
         if point_data:
             self.original_data = point_data.copy()
-        
+
         self.point_data = point_data or {}
-        
-        self.is_edit_mode = False
         self.edit_fields = {}
         self.sync_edit_items = []
-        
-        self.setWindowTitle("测点详情")
-        self.setFixedSize(540, 520)
-        self.setModal(True)
-        
-        dialog_style = self._pd_style("dialog") or global_style_manager.get_style(
-            "window", "detail_dialog"
-        )
-        if dialog_style:
-            self.setStyleSheet(dialog_style)
 
-        self.center_on_screen()
-        self.init_layout()
-    
-    def init_layout(self):
-        self.layout = QVBoxLayout(self)
-        self.layout.setSpacing(12)
-        self.layout.setContentsMargins(0, 0, 0, 14)
-        install_dialog_chrome(self, self.layout, "测点详情")
+        self._setup_detail_shell(self._DIALOG_TITLE)
 
-        self._chrome_header = DialogHeaderBar("测点详情", self, show_close=False)
-        self.layout.addWidget(self._chrome_header)
-        self._add_custom_close_button()
-        
-        self.title_container = QWidget(self)
-        title_layout = QHBoxLayout(self.title_container)
-        title_layout.setContentsMargins(15, 10, 15, 5)
-        title_layout.setSpacing(0)
-        
-        self.title_label = QLabel("测点详情")
-        self.title_label.setStyleSheet(self._pd_style("title"))
-        title_layout.addWidget(self.title_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        title_layout.addStretch()
-        
-        self.layout.addWidget(self.title_container)
-        
-        self.content_container = QWidget(self)
-        content_container_layout = QVBoxLayout(self.content_container)
-        content_container_layout.setContentsMargins(15, 0, 15, 0)
-        content_container_layout.setSpacing(0)
-        
-        self.content_scroll = self._create_content_area()
-        content_container_layout.addWidget(self.content_scroll)
-        
-        self.layout.addWidget(self.content_container)
-
-        separator = QFrame(self)
-        separator.setObjectName("PointDetailActionSeparator")
-        separator.setFixedHeight(1)
-        separator.setStyleSheet(self._pd_style("action_separator"))
-        self.layout.addWidget(separator)
-
-        self.button_container = self._create_button_area()
-        self.layout.addWidget(self.button_container)
-
-    def _add_custom_close_button(self):
-        sm = global_style_manager
-        self._close_btn = QPushButton()
-        self._close_btn.setObjectName("GatewayCloseBtn")
-        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        icon_name = "close_icon.svg" if sm.is_dark_mode else "close_icon_dark.svg"
-        icon_path = global_path_manager.get_icon_path(icon_name)
-        self._close_btn.setIcon(QIcon(QPixmap(icon_path)))
-        self._close_btn.setIconSize(QSize(16, 16))
-        self._close_btn.setStyleSheet(sm.get_style('gateway_dialog', 'close_button'))
-        self._close_btn.clicked.connect(self._dismiss_dialog)
-        self._chrome_header.layout().addWidget(self._close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-    
-    def _create_button_area(self):
-        button_container = QWidget(self)
-        button_layout = QHBoxLayout(button_container)
-        button_layout.setContentsMargins(15, 0, 15, 0)
-        button_layout.setSpacing(10)
-        
-        button_layout.addStretch()
-        
-        self.edit_toggle_btn = QPushButton("编辑")
-        self.edit_toggle_btn.setFixedHeight(38)
-        self.edit_toggle_btn.setMinimumWidth(88)
-        self.edit_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.edit_toggle_btn.clicked.connect(self._on_edit_toggle_clicked)
-        button_layout.addWidget(self.edit_toggle_btn)
-
-        self.close_save_btn = QPushButton("关闭")
-        self.close_save_btn.setFixedHeight(38)
-        self.close_save_btn.setMinimumWidth(88)
-        self.close_save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.close_save_btn.clicked.connect(self._on_close_save_clicked)
-        button_layout.addWidget(self.close_save_btn)
-        
-        self._apply_button_styles()
-        
-        return button_container
-    
-    def _apply_button_styles(self):
-        if self.is_edit_mode:
-            self.edit_toggle_btn.setStyleSheet(self._pd_style("btn_link"))
-            self.close_save_btn.setStyleSheet(self._pd_style("btn_save"))
-        else:
-            self.edit_toggle_btn.setStyleSheet(self._pd_style("btn_edit"))
-            self.close_save_btn.setStyleSheet(self._pd_style("btn_link"))
-    
-    def _on_edit_toggle_clicked(self):
-        if not self.is_edit_mode:
-            self._enter_edit_mode()
-        else:
-            self._cancel_edit_mode()
-    
-    def _dismiss_dialog(self) -> None:
-        """经 ModalDialog.reject 关闭，确保蒙版与 exec() 正确结束。"""
-        self.reject()
-
-    def _on_close_save_clicked(self):
-        if self.is_edit_mode:
-            self._save_and_exit()
-        else:
-            self._dismiss_dialog()
-    
     def _enter_edit_mode(self):
         self.is_edit_mode = True
         self.backup_data = self.point_data.copy() if self.point_data else {}
@@ -311,43 +149,7 @@ class PointDetailDialog(ModalDialog):
         self.close_save_btn.setFocus(Qt.FocusReason.OtherFocusReason)
         # 延迟发射，避免保存回调同步刷新表格时打断关闭动画/蒙版释放
         QTimer.singleShot(0, lambda d=edited_data: self.data_saved.emit(d))
-    
-    def _create_content_area(self):
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll_area.setStyleSheet(self._pd_style("scroll_area"))
-        
-        content_widget = QWidget()
-        content_widget.setObjectName('content_widget')
-        content_widget.setStyleSheet(self._pd_style("content_panel"))
-        self._content_widget = content_widget
-        
-        self.content_layout = QVBoxLayout(content_widget)
-        self.content_layout.setContentsMargins(18, 16, 18, 16)
-        self.content_layout.setSpacing(14)
-        
-        self.view_content_widget = QWidget()
-        self.view_content_widget.setObjectName('view_content')
-        self.view_layout = QVBoxLayout(self.view_content_widget)
-        self.view_layout.setContentsMargins(0, 0, 0, 0)
-        self.view_layout.setSpacing(12)
-        self._populate_view_content()
-        self.content_layout.addWidget(self.view_content_widget)
-        
-        self.edit_content_widget = QWidget()
-        self.edit_content_widget.setObjectName('edit_content')
-        self.edit_layout = QVBoxLayout(self.edit_content_widget)
-        self.edit_layout.setContentsMargins(0, 0, 0, 0)
-        self.edit_layout.setSpacing(12)
-        self.edit_content_widget.setVisible(False)
-        self.content_layout.addWidget(self.edit_content_widget)
-        
-        self.content_layout.addStretch()
-        scroll_area.setWidget(content_widget)
-        
-        return scroll_area
-    
+
     def _populate_view_content(self):
         while self.view_layout.count():
             item = self.view_layout.takeAt(0)
@@ -374,7 +176,7 @@ class PointDetailDialog(ModalDialog):
         if widget is None:
             return
         widget.setFocus(Qt.FocusReason.OtherFocusReason)
-        err = self._pd_style("form_field_error")
+        err = self._style("form_field_error")
         if err and field_name not in getattr(self, "_field_base_styles", {}):
             if not hasattr(self, "_field_base_styles"):
                 self._field_base_styles = {}
@@ -511,7 +313,7 @@ class PointDetailDialog(ModalDialog):
         add_sync_btn = QPushButton("+ 添加上报策略", self)
         add_sync_btn.setObjectName("PointDetailAddSyncBtn")
         add_sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        add_sync_btn.setStyleSheet(self._pd_style("add_sync_btn"))
+        add_sync_btn.setStyleSheet(self._style("add_sync_btn"))
         add_sync_btn.clicked.connect(self._on_add_sync_clicked)
         self.sync_list_layout.addWidget(add_sync_btn)
         
@@ -524,13 +326,13 @@ class PointDetailDialog(ModalDialog):
     def _add_sync_edit_item(self, strategy="", param=""):
         item_widget = QWidget(self)
         item_widget.setObjectName("PointDetailSyncRow")
-        item_widget.setStyleSheet(self._pd_style("sync_row"))
+        item_widget.setStyleSheet(self._style("sync_row"))
         item_layout = QHBoxLayout(item_widget)
         item_layout.setContentsMargins(10, 8, 10, 8)
         item_layout.setSpacing(10)
 
         index_label = QLabel(f"#{len(self.sync_edit_items) + 1}", item_widget)
-        index_label.setStyleSheet(self._pd_style("sync_index"))
+        index_label.setStyleSheet(self._style("sync_index"))
         index_label.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
@@ -551,11 +353,10 @@ class PointDetailDialog(ModalDialog):
         self._apply_input_style(param_input)
         item_layout.addWidget(param_input, 1)
 
-        delete_btn = QPushButton("×", item_widget)
+        delete_btn = CloseXButton(item_widget)
         delete_btn.setObjectName("PointDetailDeleteSyncBtn")
         delete_btn.setFixedSize(30, 30)
-        delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        delete_btn.setStyleSheet(self._pd_style("delete_sync_btn"))
+        delete_btn.setStyleSheet(self._style("delete_sync_btn"))
         
         item_ref = {'widget': item_widget, 'strategy': strategy_input, 'param': param_input}
         
@@ -633,40 +434,7 @@ class PointDetailDialog(ModalDialog):
             data = self.point_data.copy()
         
         return data
-    
-    def _create_info_section(self, title, fields):
-        section_widget = QWidget(self)
-        section_layout = QVBoxLayout(section_widget)
-        section_layout.setContentsMargins(0, 0, 0, 0)
-        section_layout.setSpacing(10)
 
-        section_layout.addWidget(self._section_header(title))
-        
-        for label_text, value in fields:
-            row_widget = self._create_info_row(label_text, value)
-            section_layout.addWidget(row_widget)
-        
-        return section_widget
-    
-    def _create_info_row(self, label_text, value_text):
-        row_widget = QWidget(self)
-        row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(0, 3, 0, 3)
-        row_layout.setSpacing(14)
-
-        label = self._create_field_label(label_text, required=False)
-        row_layout.addWidget(label, 0)
-
-        value = QLabel(str(value_text), row_widget)
-        value.setStyleSheet(self._pd_style("info_value"))
-        value.setWordWrap(True)
-        value.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
-        row_layout.addWidget(value, 1)
-
-        return row_widget
-    
     def _create_sync_view_section(self, sync_data):
         section_widget = QWidget(self)
         section_layout = QVBoxLayout(section_widget)
@@ -677,7 +445,7 @@ class PointDetailDialog(ModalDialog):
             self._section_header_row("上报策略", self._TOOLTIP_SYNC_STRATEGY)
         )
 
-        value_style = self._pd_style("info_value")
+        value_style = self._style("info_value")
 
         for idx, sync_item in enumerate(sync_data, 1):
             strategy = sync_item.get("strategy", "-")
@@ -685,13 +453,13 @@ class PointDetailDialog(ModalDialog):
 
             item_widget = QWidget(section_widget)
             item_widget.setObjectName("PointDetailSyncRow")
-            item_widget.setStyleSheet(self._pd_style("sync_row"))
+            item_widget.setStyleSheet(self._style("sync_row"))
             item_layout = QHBoxLayout(item_widget)
             item_layout.setContentsMargins(10, 8, 10, 8)
             item_layout.setSpacing(12)
 
             index_label = QLabel(f"#{idx}", item_widget)
-            index_label.setStyleSheet(self._pd_style("sync_index"))
+            index_label.setStyleSheet(self._style("sync_index"))
             index_label.setAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             )
@@ -720,59 +488,11 @@ class PointDetailDialog(ModalDialog):
     
     @staticmethod
     def format_timestamp(ts):
-        if ts and ts > 0:
-            try:
-                return datetime.fromtimestamp(ts / 1000).strftime('%m-%d %H:%M:%S')
-            except (ValueError, OSError):
-                return str(ts)
-        elif ts == 0:
-            return '-'
-        else:
-            return str(ts)
-    
+        from components.common.data_formatter import format_timestamp
+
+        return format_timestamp(ts, zero="-", assume_ms=True, on_error="str")
+
     @staticmethod
     def _format_read_write(read_write):
         mapping = {'r': '只读', 'w': '只写', 'rw': '读写', '-': '-'}
         return mapping.get(read_write, read_write)
-
-    def showEvent(self, event):
-        self.apply_theme()
-        super().showEvent(event)
-
-    def apply_theme(self) -> None:
-        try:
-            sm = global_style_manager
-            section_bg = "background: transparent;"
-            dialog_style = self._pd_style("dialog") or sm.get_style(
-                "window", "detail_dialog"
-            )
-            if dialog_style:
-                self.setStyleSheet(dialog_style)
-            if hasattr(self, '_chrome_header'):
-                self._chrome_header.apply_theme()
-
-            if hasattr(self, '_close_btn') and self._close_btn:
-                try:
-                    self._close_btn.setStyleSheet(sm.get_style('gateway_dialog', 'close_button'))
-                    icon_name = "close_icon.svg" if sm.is_dark_mode else "close_icon_dark.svg"
-                    icon_path = global_path_manager.get_icon_path(icon_name)
-                    self._close_btn.setIcon(QIcon(QPixmap(icon_path)))
-                except Exception:
-                    pass
-
-            self.title_label.setStyleSheet(self._pd_style("title"))
-            for container in (
-                getattr(self, "title_container", None),
-                getattr(self, "content_container", None),
-                getattr(self, "button_container", None),
-            ):
-                if container is not None:
-                    container.setStyleSheet(section_bg)
-            if hasattr(self, "content_scroll") and self.content_scroll:
-                self.content_scroll.setStyleSheet(self._pd_style("scroll_area"))
-            if hasattr(self, "_content_widget") and self._content_widget:
-                self._content_widget.setStyleSheet(self._pd_style("content_panel"))
-            self._apply_button_styles()
-        except Exception:
-            from utils.logger import global_logger
-            global_logger.exception("刷新测点详情弹窗主题失败")

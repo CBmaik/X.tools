@@ -11,6 +11,7 @@ from components.common.batch_toolbar_layout import (
     connect_batch_toolbar_visibility,
     create_batch_toolbar_left,
 )
+from components.common.inline_search_field import setup_inline_search_field
 from components.common.edit_widget_styles import BATCH_TOOLBAR_ROW_HEIGHT_PX
 from components.points_table import PointsTable
 from components.table_loading_overlay import TableLoadingOverlay
@@ -18,7 +19,6 @@ from utils.file_handler import global_file_handler
 from utils.path_manager import global_path_manager
 from utils.pages.common import PageCreatorCommon
 from utils.theme_styles import apply_themed_style
-from utils.log.ui.log_container_ui import LogContainerUI
 import os
 
 
@@ -260,16 +260,261 @@ class PointsPageCreator:
         return isinstance(ctx.get("tab_table_cache"), dict)
 
     @staticmethod
+    def _find_display_row_by_point_key(table, point_key: str) -> int:
+        """在测点表显示行中按 key 定位，找不到返回 -1。"""
+        key = str(point_key or "").strip()
+        if not key or table is None:
+            return -1
+        index = getattr(table, "publish_key_row_index", None)
+        if index is not None:
+            try:
+                rows = index.lookup_rows([key])
+            except Exception:
+                rows = None
+            if rows:
+                return next(iter(rows.keys()))
+        display_rows = int(getattr(table, "get_display_row_count", lambda: 0)() or 0)
+        get_point = getattr(table, "get_point_for_display_row", None)
+        if not callable(get_point):
+            return -1
+        for row in range(display_rows):
+            point = get_point(row)
+            if not isinstance(point, dict):
+                continue
+            pk = str(point.get("key", "") or point.get("identifier", "") or "").strip()
+            if pk == key:
+                return row
+        return -1
+
+    @staticmethod
+    def _open_point_edit_on_table(table, point_key: str) -> bool:
+        """滚动到测点行并进入编辑态；必要时先清除搜索过滤。"""
+        row = PointsPageCreator._find_display_row_by_point_key(table, point_key)
+        if row < 0:
+            clear = getattr(table, "clear_search_filter", None)
+            if callable(clear):
+                try:
+                    clear()
+                except Exception:
+                    pass
+                index = getattr(table, "publish_key_row_index", None)
+                if index is not None:
+                    try:
+                        index.rebuild(table)
+                    except Exception:
+                        pass
+                row = PointsPageCreator._find_display_row_by_point_key(table, point_key)
+        if row < 0:
+            return False
+        scroll = getattr(table, "scrollToRow", None)
+        if callable(scroll):
+            try:
+                scroll(row, 0)
+            except Exception:
+                pass
+
+        sync_vp = getattr(table, "sync_viewport_content", None)
+        if callable(sync_vp):
+            try:
+                sync_vp(force_actions=True)
+            except Exception:
+                pass
+
+        get_container = getattr(table, "get_action_column_container", None)
+        if callable(get_container):
+            try:
+                container = get_container()
+                sync_action = getattr(container, "sync_viewport", None)
+                if callable(sync_action):
+                    sync_action()
+            except Exception:
+                pass
+
+        toggle = getattr(table, "toggle_edit_mode", None)
+        if not callable(toggle):
+            return False
+
+        from PyQt6.QtCore import QTimer
+
+        target_row = row
+
+        def _enter_edit() -> None:
+            try:
+                toggle(target_row, True, force=True)
+            except TypeError:
+                toggle(target_row, True)
+            except Exception:
+                pass
+
+        QTimer.singleShot(0, _enter_edit)
+        return True
+
+    @staticmethod
+    def _notify_point_not_found(page, table, key: str) -> None:
+        msg = f"未找到测点 {key}"
+        tip = getattr(table, "tooltip", None) if table is not None else None
+        if tip is None:
+            tip = getattr(page, "tooltip", None)
+        if tip is not None and hasattr(tip, "show_tooltip"):
+            try:
+                tip.show_tooltip(msg, status="error", duration=3000)
+                return
+            except Exception:
+                pass
+        from utils.logger import global_logger
+
+        global_logger.warning(msg)
+
+    @staticmethod
+    def _consume_pending_point_edit(page, table) -> None:
+        ctx = getattr(page, "_points_list_ctx", None)
+        if not isinstance(ctx, dict) or table is None:
+            return
+        key = ctx.pop("pending_point_edit_key", None)
+        if not key:
+            return
+        ok = PointsPageCreator._open_point_edit_on_table(table, key)
+        if not ok:
+            PointsPageCreator._notify_point_not_found(page, table, key)
+
+    @staticmethod
+    def navigate_to_point_edit(page, point_key: str) -> bool:
+        """切换到测点 Tab，定位测点并进入行编辑态。"""
+        key = str(point_key or "").strip()
+        if not key or page is None:
+            return False
+        ctx = getattr(page, "_points_list_ctx", None)
+        if not isinstance(ctx, dict):
+            return False
+        switch_tab = ctx.get("switch_tab")
+        if callable(switch_tab):
+            try:
+                switch_tab(0)
+            except Exception:
+                pass
+        cache = ctx.get("tab_table_cache")
+        if not isinstance(cache, dict):
+            return False
+        table = cache.get(0)
+        if table is None:
+            ctx["pending_point_edit_key"] = key
+            return True
+        ok = PointsPageCreator._open_point_edit_on_table(table, key)
+        if not ok:
+            PointsPageCreator._notify_point_not_found(page, table, key)
+        return ok
+
+    @staticmethod
+    def _current_file_name(file_ctx: dict | None) -> str:
+        """从 file_ctx 读取当前设备文件名（设备切换后以 ctx 为准）。"""
+        if not isinstance(file_ctx, dict):
+            return ""
+        return str(file_ctx.get("file_name") or "")
+
+    @staticmethod
+    def _current_file_path(tab_title: str, file_ctx: dict | None) -> str:
+        """按当前 file_ctx 拼设备 DB 路径。"""
+        file_name = PointsPageCreator._current_file_name(file_ctx)
+        if not file_name or not tab_title:
+            return ""
+        return os.path.join(
+            global_path_manager.get_messagebody_path(),
+            tab_title,
+            file_name,
+        )
+
+    @staticmethod
+    def _clear_file_data_cache(ctx: dict) -> None:
+        fdc = ctx.get("file_data_cache")
+        if isinstance(fdc, dict):
+            fdc["data"] = None
+
+    @staticmethod
+    def _drop_subtab_table_cache(ctx: dict, *indices: int) -> None:
+        cache = ctx.get("tab_table_cache")
+        if not isinstance(cache, dict):
+            return
+        for idx in indices:
+            old = cache.pop(idx, None)
+            if old is None:
+                continue
+            try:
+                old.cleanup()
+            except Exception:
+                pass
+            try:
+                old.deleteLater()
+            except Exception:
+                pass
+
+    @staticmethod
+    def on_device_file_data_changed(page, file_name: str) -> None:
+        """设备 DB 内容更新后失效事件/服务子 Tab 缓存，必要时重载当前子 Tab。"""
+        if not PointsPageCreator._shell_is_valid(page):
+            return
+        from utils.tab_device_paths import normalize_device_file_name
+
+        ctx = page._points_list_ctx
+        file_ctx = ctx.get("file_ctx") or {}
+        current = normalize_device_file_name(str(file_ctx.get("file_name") or ""))
+        target = normalize_device_file_name(str(file_name or ""))
+        if not target or current != target:
+            return
+
+        PointsPageCreator._clear_file_data_cache(ctx)
+        PointsPageCreator._drop_subtab_table_cache(ctx, 1, 2)
+
+        sub_idx = int(ctx.get("points_subtab_current_index") or 0)
+        switch_tab = ctx.get("switch_tab")
+        if callable(switch_tab) and sub_idx in (1, 2):
+            try:
+                switch_tab(sub_idx)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _dismiss_orphan_overlays(content_container, keep=None) -> None:
+        """隐藏并销毁除 keep 以外的 TableLoadingOverlay，防止叠层遮罩残留。"""
+        if content_container is None:
+            return
+        try:
+            for child in list(content_container.findChildren(TableLoadingOverlay)):
+                if keep is not None and child is keep:
+                    continue
+                try:
+                    child.hide()
+                    child.deleteLater()
+                except RuntimeError:
+                    pass
+        except RuntimeError:
+            pass
+
+    @staticmethod
+    def _ensure_loading_overlay(content_container, existing=None):
+        """复用唯一加载遮罩；无效则新建并清理孤儿。"""
+        overlay = existing
+        if overlay is not None:
+            try:
+                _ = overlay.isVisible()
+            except RuntimeError:
+                overlay = None
+        if overlay is None:
+            PointsPageCreator._dismiss_orphan_overlays(content_container, keep=None)
+            overlay = TableLoadingOverlay(content_container)
+        else:
+            PointsPageCreator._dismiss_orphan_overlays(content_container, keep=overlay)
+        return overlay
+
+    @staticmethod
     def _show_shell_loading_overlay(page, file_name) -> bool:
         """在已有测点页壳上显示加载遮罩（切换设备时不拆 UI）。"""
         if not PointsPageCreator._shell_is_valid(page):
             return False
         ctx = page._points_list_ctx
         cc = ctx["content_container"]
-        overlay = ctx.get("loading_overlay")
-        if overlay is None:
-            overlay = TableLoadingOverlay(cc)
-            ctx["loading_overlay"] = overlay
+        overlay = PointsPageCreator._ensure_loading_overlay(cc, ctx.get("loading_overlay"))
+        ctx["loading_overlay"] = overlay
+        overlay.set_message(TableLoadingOverlay.message_for_tab_index(0))
         overlay.show()
         overlay.raise_()
         pc = ctx["points_content"]
@@ -301,18 +546,8 @@ class PointsPageCreator:
         if isinstance(file_ctx, dict):
             file_ctx["file_name"] = file_name
             file_ctx["points_data"] = points_data
-        for idx in (1, 2):
-            old = cache.pop(idx, None)
-            if old is None:
-                continue
-            try:
-                old.cleanup()
-            except Exception:
-                pass
-            try:
-                old.deleteLater()
-            except Exception:
-                pass
+        PointsPageCreator._clear_file_data_cache(ctx)
+        PointsPageCreator._drop_subtab_table_cache(ctx, 1, 2)
         switch_tab = ctx.get("switch_tab")
         if callable(switch_tab):
             try:
@@ -350,6 +585,16 @@ class PointsPageCreator:
         loading_overlay.show()
         points_content_layout.addWidget(content_container, 1)
         page.layout.addWidget(points_content, 1)
+        # 占位壳：后续同页切换可走 overlay，完整 shell 在 show_points_list 建表后写入
+        page._points_list_ctx = {
+            "points_content": points_content,
+            "content_container": content_container,
+            "loading_overlay": loading_overlay,
+            "tab_table_cache": {},
+            "file_data_cache": {"data": None},
+            "points_subtab_current_index": 0,
+            "file_ctx": {"file_name": file_name, "points_data": None},
+        }
 
     @staticmethod
     def show_points_list(page, file_name, points_data, initial_edit_row=-1, data_type=None, tooltip=None):
@@ -384,21 +629,17 @@ class PointsPageCreator:
         divider_layout = PageCreatorCommon.create_divider(points_content)
         points_content_layout.addLayout(divider_layout)
         
-        # 创建TAB页容器
-        tab_container, tab_buttons = PageCreatorCommon.create_tab_container(points_content, ["测点", "事件", "服务"])
-        
         # 确定初始选中的tab页
         initial_tab_index = 0
         if data_type == 'event':
             initial_tab_index = 1
         elif data_type == 'service':
             initial_tab_index = 2
-        
-        # 默认选中对应的数据类型tab页
-        if tab_buttons and 0 <= initial_tab_index < len(tab_buttons):
-            tab_buttons[initial_tab_index].setChecked(True)
-        
-        # 添加TAB页容器到布局
+
+        # 创建TAB页容器（胶囊分段）
+        tab_container, tab_buttons = PageCreatorCommon.create_tab_container(
+            points_content, ["测点", "事件", "服务"], initial_index=initial_tab_index
+        )
         points_content_layout.addWidget(tab_container)
         
 
@@ -451,6 +692,11 @@ class PointsPageCreator:
         service_import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         apply_themed_style(service_import_btn, "import_chip")
 
+        events_import_btn = QPushButton("事件导入")
+        events_import_btn.setFixedHeight(30)
+        events_import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_themed_style(events_import_btn, "import_chip")
+
         # 子 Tab 与搜索框提示语一一对应（测点 / 事件 / 服务）
         _points_search_placeholders = (
             "搜索测点名称或标识符",
@@ -460,68 +706,52 @@ class PointsPageCreator:
 
         # 创建测点搜索框
         points_search_input = QLineEdit()
-        points_search_input.setPlaceholderText(
+        ph = (
             _points_search_placeholders[initial_tab_index]
             if 0 <= initial_tab_index < len(_points_search_placeholders)
             else _points_search_placeholders[0]
         )
-        points_search_input.setFixedHeight(30)
-        points_search_input.setMinimumWidth(150)
-        apply_themed_style(points_search_input, "inline_search_field")
+
+        def handle_clear_search():
+            table.clear_search_filter()
+
+        setup_inline_search_field(
+            points_search_input,
+            placeholder=ph,
+            height=30,
+            min_width=150,
+            on_clear=handle_clear_search,
+            block_text_changed=True,
+        )
 
         search_layout.addWidget(points_import_btn)
         search_layout.addWidget(service_import_btn)
+        search_layout.addWidget(events_import_btn)
         search_layout.addWidget(points_search_input)
 
-        clear_button = QPushButton("×")
-        clear_button.setFixedSize(30, 30)
-        clear_button.setFlat(True)
-        clear_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        clear_button.setVisible(False)
-        clear_button.setToolTip("清空搜索")
-        apply_themed_style(clear_button, "inline_search_clear")
-
-        search_layout.addWidget(clear_button)
-
-        # 清空按钮点击事件处理（在UI组件创建后定义，避免作用域问题）
-        def handle_clear_search():
-            """清空搜索框并恢复显示全部数据
-
-            ✅ 关键修复：使用 blockSignals 防止双重调用
-            问题：clear() 会触发 textChanged 信号 → 防抖定时器 → 再次调用 clear_search_filter()
-            解决：先阻止信号，清空输入框，再恢复信号，确保只调用一次 clear_search_filter()
-            """
-            # ✅ 方案：阻止信号 → 清空 → 恢复信号（避免级联触发 textChanged）
-            points_search_input.blockSignals(True)
-            points_search_input.clear()
-            points_search_input.blockSignals(False)
-
-            clear_button.hide()
-
-            # 只调用一次 clear_search_filter()（不会被 textChanged 再次触发）
-            table.clear_search_filter()
-
-        clear_button.clicked.connect(handle_clear_search)
+        # 内联清除：block textChanged，避免与防抖搜索双重 clear_search_filter
 
         points_import_btn.setVisible(initial_tab_index == 0)
         service_import_btn.setVisible(initial_tab_index == 2)
+        events_import_btn.setVisible(initial_tab_index == 1)
 
         def _open_points_import_dialog():
             from components.confirm_dialog import ConfirmDialog
             from components.dialogs.model_import_dialog import ModelImportDialog
 
-            fp = os.path.join(messagebody_path, page.tab_title, file_ctx["file_name"])
+            fp = PointsPageCreator._current_file_path(page.tab_title, file_ctx)
             if not str(fp).lower().endswith(".db"):
                 ConfirmDialog.show_warning(
                     points_content, "提示", "仅支持 DB 设备文件的测点导入。"
                 )
                 return
             pts_tbl = tab_table_cache.get(0)
+            current_name = PointsPageCreator._current_file_name(file_ctx) or file_name
             ModelImportDialog(
                 points_content,
                 import_file_path=fp,
                 tab_title=page.tab_title,
-                file_name=file_name,
+                file_name=current_name,
                 points_table=pts_tbl,
             ).exec()
 
@@ -531,23 +761,47 @@ class PointsPageCreator:
             from components.confirm_dialog import ConfirmDialog
             from components.dialogs.model_import_dialog import ModelImportDialog
 
-            fp = os.path.join(messagebody_path, page.tab_title, file_ctx["file_name"])
+            fp = PointsPageCreator._current_file_path(page.tab_title, file_ctx)
             if not str(fp).lower().endswith(".db"):
                 ConfirmDialog.show_warning(
                     points_content, "提示", "仅支持 DB 设备文件的服务导入。"
                 )
                 return
             svc_tbl = tab_table_cache.get(2)
+            current_name = PointsPageCreator._current_file_name(file_ctx) or file_name
             ModelImportDialog(
                 points_content,
                 import_file_path=fp,
                 tab_title=page.tab_title,
-                file_name=file_name,
+                file_name=current_name,
                 target_table=svc_tbl,
                 import_kind="services",
             ).exec()
 
         service_import_btn.clicked.connect(_open_service_import_dialog)
+
+        def _open_events_import_dialog():
+            from components.confirm_dialog import ConfirmDialog
+            from components.dialogs.model_import_dialog import ModelImportDialog
+
+            fp = PointsPageCreator._current_file_path(page.tab_title, file_ctx)
+            if not str(fp).lower().endswith(".db"):
+                ConfirmDialog.show_warning(
+                    points_content, "提示", "仅支持 DB 设备文件的事件导入。"
+                )
+                return
+            ev_tbl = tab_table_cache.get(1)
+            current_name = PointsPageCreator._current_file_name(file_ctx) or file_name
+            ModelImportDialog(
+                points_content,
+                import_file_path=fp,
+                tab_title=page.tab_title,
+                file_name=current_name,
+                target_table=ev_tbl,
+                import_kind="events",
+            ).exec()
+
+        events_import_btn.clicked.connect(_open_events_import_dialog)
 
         # 添加搜索容器到同一行布局
         top_row_layout.addWidget(search_container)
@@ -562,58 +816,74 @@ class PointsPageCreator:
         from utils.left_container.layout_constants import PAGE_TABLE_PAD_H
         content_layout.setContentsMargins(PAGE_TABLE_PAD_H, 0, PAGE_TABLE_PAD_H, 0)
         
-        # 获取文件路径
-        messagebody_path = global_path_manager.get_messagebody_path()
-        file_path = os.path.join(messagebody_path, page.tab_title, file_ctx["file_name"])
-        
-        # 检查文件类型
-        ext = os.path.splitext(file_path)[1].lower()
-        
-        # 初始化数据
-        current_data = []
+        # 初始化数据（路径一律跟 file_ctx，避免切换设备后闭包残留旧设备）
+        file_data_cache: dict = {"data": None}
 
-        if ext == '.db':
-            # 处理DB文件（显式区分 None=未传入 与 []=空列表，避免误触发同步读盘）
-            if points_data is not None:
-                current_data = points_data
-            else:
-                from utils.file_handler import global_file_handler
-
-                file_data = global_file_handler.read_file(file_path)
-                if file_data:
-                    if initial_tab_index == 0:
-                        current_data = file_data.get('points', [])
-                    elif initial_tab_index == 1:
-                        current_data = file_data.get('events', [])
-                    elif initial_tab_index == 2:
-                        current_data = file_data.get('services', [])
-        
-        # 创建加载遮罩层（在表格渲染期间显示，绝对定位覆盖）
-        loading_overlay = TableLoadingOverlay(content_container)
-
-        # 子 Tab（测点/事件/服务）表格实例缓存，避免来回切换时重复构造
-        tab_table_cache = {}
-        points_subtab_current_index = initial_tab_index
+        def _slice_device_tab_data(file_data, tab_index: int) -> list:
+            if not isinstance(file_data, dict):
+                return []
+            key = ("points", "events", "services")[tab_index]
+            value = file_data.get(key, [])
+            return value if isinstance(value, list) else []
 
         def make_device_points_supplier():
-            """服务 Tab 入参下拉：优先缓存的测点 Tab 内存数据，否则读设备文件。"""
+            """服务 Tab 入参下拉：优先缓存的测点 Tab 内存数据，否则读已加载的文件缓存。"""
             def _supplier():
                 cached = tab_table_cache.get(0)
                 if cached is not None:
                     pdata = getattr(cached, 'points_data', None)
                     if isinstance(pdata, list):
                         return pdata
-                from utils.file_handler import global_file_handler
-
-                try:
-                    fd = global_file_handler.read_file(file_path)
-                except Exception:
-                    fd = None
+                fd = file_data_cache.get("data")
                 if isinstance(fd, dict) and isinstance(fd.get('points'), list):
                     return fd.get('points') or []
                 return []
 
             return _supplier
+
+        # 创建加载遮罩层（在表格渲染期间显示，绝对定位覆盖）
+        loading_overlay = TableLoadingOverlay(content_container)
+
+        # 子 Tab（测点/事件/服务）表格实例缓存，避免来回切换时重复构造
+        tab_table_cache = {}
+        points_subtab_current_index = initial_tab_index
+        table = None
+
+        def _resolve_tab_data_sync(tab_index: int) -> list | None:
+            if tab_index == 0:
+                pdata = file_ctx.get("points_data")
+                if pdata is not None:
+                    return pdata
+            cached = file_data_cache.get("data")
+            if cached is not None:
+                return _slice_device_tab_data(cached, tab_index)
+            current_path = PointsPageCreator._current_file_path(
+                page.tab_title, file_ctx
+            )
+            ext = os.path.splitext(current_path)[1].lower()
+            if ext != '.db':
+                return []
+            return None
+
+        def _load_tab_data_async(tab_index: int, on_ready) -> None:
+            sync_data = _resolve_tab_data_sync(tab_index)
+            if sync_data is not None:
+                on_ready(sync_data)
+                return
+            from utils.file_handler import global_file_handler
+
+            current_path = PointsPageCreator._current_file_path(
+                page.tab_title, file_ctx
+            )
+            if not current_path:
+                on_ready([])
+                return
+
+            def _on_read(file_data) -> None:
+                file_data_cache["data"] = file_data
+                on_ready(_slice_device_tab_data(file_data, tab_index))
+
+            global_file_handler.read_file_async(current_path, callback=_on_read)
 
         def update_count_label(count):
             if count > 0:
@@ -629,13 +899,8 @@ class PointsPageCreator:
                 load_overlay.hide()
 
             def on_points_search_text_changed(text):
-                """处理测点搜索文本变化"""
+                """处理测点搜索文本变化（清除显隐由 attach_inline_clear 管理）"""
                 from PyQt6.QtCore import QTimer
-
-                if text and text.strip():
-                    clear_button.show()
-                else:
-                    clear_button.hide()
 
                 if hasattr(on_points_search_text_changed, '_debounce_timer'):
                     try:
@@ -677,11 +942,21 @@ class PointsPageCreator:
                 except Exception as e:
                     global_logger.error(f"_execute_search: 搜索操作失败: {e}", exc_info=True)
 
-            try:
-                points_search_input.textChanged.disconnect()
-            except TypeError:
-                pass
+            # 只断开上一张表的搜索回调，勿 disconnect() 全拆（会拆掉清除按钮显隐）
+            prev = getattr(points_search_input, "_points_search_handler", None)
+            if prev is not None:
+                try:
+                    points_search_input.textChanged.disconnect(prev)
+                except (TypeError, RuntimeError):
+                    pass
+            points_search_input._points_search_handler = on_points_search_text_changed
             points_search_input.textChanged.connect(on_points_search_text_changed)
+            try:
+                from components.common.inline_search_field import refresh_inline_search_field
+
+                refresh_inline_search_field(points_search_input)
+            except Exception:
+                pass
 
             try:
                 tbl.checkbox_state_changed.disconnect()
@@ -732,110 +1007,145 @@ class PointsPageCreator:
 
             update_count_label(initial_count)
 
-            header = tbl.horizontalHeader()
-            if tab_index == 1:
-                header.setSectionResizeMode(9, header.ResizeMode.Fixed)
-                header.resizeSection(9, 170)
-            else:
-                header.setSectionResizeMode(7, header.ResizeMode.Fixed)
-                header.resizeSection(7, 170)
+            # Action column width is managed by FixedActionColumnContainer in dual-table mode
+            if tab_index == 0:
+                PointsPageCreator._consume_pending_point_edit(page, tbl)
 
-        # 创建表格并添加到容器
-        service_supplier = None
-        if data_type == 'service' or initial_tab_index == 2:
-            service_supplier = make_device_points_supplier()
-        table = PointsTable(
-            parent=page,
-            file_name=file_name,
-            points_data=current_data,
-            tab_title=page.tab_title,
-            initial_edit_row=initial_edit_row,
-            tooltip=tooltip,
-            data_type=data_type,
-            loading_overlay=loading_overlay,
-            device_points_supplier=service_supplier,
-        )
-        tab_table_cache[initial_tab_index] = table
-        wire_points_table(
-            table, loading_overlay, tab_index=initial_tab_index, cached_hit=False
-        )
-        content_layout.addWidget(table)
+        def _mount_points_table(tab_index: int, tab_data: list, load_overlay, *, cached_hit: bool = False) -> None:
+            nonlocal table
+            data_type = 'event' if tab_index == 1 else 'service' if tab_index == 2 else None
+            svc_supplier = make_device_points_supplier() if tab_index == 2 else None
+            current_file_name = PointsPageCreator._current_file_name(file_ctx) or file_name
+            table = PointsTable(
+                parent=page,
+                file_name=current_file_name,
+                points_data=tab_data,
+                tab_title=page.tab_title,
+                initial_edit_row=initial_edit_row if tab_index == initial_tab_index else -1,
+                tooltip=tooltip,
+                data_type=data_type,
+                loading_overlay=load_overlay,
+                device_points_supplier=svc_supplier,
+            )
+            tab_table_cache[tab_index] = table
+            wire_points_table(table, load_overlay, tab_index=tab_index, cached_hit=cached_hit)
+            content_layout.addWidget(table.get_action_column_container())
+            # fill_data 同步完成：展示就绪后立即关遮罩（render_completed 作二次保险）
+            if load_overlay is not None:
+                load_overlay.hide()
 
-        # 添加内容容器到测点内容布局
-        points_content_layout.addWidget(content_container)
+        def _finish_initial_table(tab_data: list) -> None:
+            loading_overlay.set_message(
+                TableLoadingOverlay.message_for_tab_index(initial_tab_index)
+            )
+            loading_overlay.show()
+            loading_overlay.raise_()
+            try:
+                from PyQt6.QtCore import QEventLoop
+                from PyQt6.QtWidgets import QApplication
+
+                app = QApplication.instance()
+                if app is not None:
+                    app.processEvents(
+                        QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+                    )
+            except Exception:
+                pass
+            from PyQt6.QtCore import QTimer
+
+            QTimer.singleShot(
+                0,
+                lambda: _mount_points_table(
+                    initial_tab_index, tab_data, loading_overlay, cached_hit=False
+                ),
+            )
+
+        sync_initial = _resolve_tab_data_sync(initial_tab_index)
+        if sync_initial is not None:
+            _finish_initial_table(sync_initial)
+        else:
+            loading_overlay.set_message(
+                TableLoadingOverlay.message_for_tab_index(initial_tab_index)
+            )
+            loading_overlay.show()
+            _load_tab_data_async(initial_tab_index, _finish_initial_table)
+
+        # 添加内容容器到测点内容布局（stretch=1：空容器也撑满，避免切换子 Tab 异步加载时标题/工具栏被垂直居中）
+        points_content_layout.addWidget(content_container, 1)
 
         # 实现TAB页切换逻辑
         def switch_tab(index):
-            nonlocal table, points_subtab_current_index
+            nonlocal table, points_subtab_current_index, loading_overlay
             if 0 <= index < len(_points_search_placeholders):
                 points_search_input.setPlaceholderText(_points_search_placeholders[index])
             points_import_btn.setVisible(index == 0)
             service_import_btn.setVisible(index == 2)
+            events_import_btn.setVisible(index == 1)
             for btn in tab_buttons:
                 btn.setChecked(False)
             tab_buttons[index].setChecked(True)
+            capsule = getattr(tab_container, "_capsule_bar", None)
+            if capsule is not None:
+                capsule.set_active_index(index, animated=True)
 
             old_idx = points_subtab_current_index
             while content_layout.count() > 0:
                 item = content_layout.takeAt(0)
                 widget = item.widget()
                 if widget:
+                    # Cache the PointsTable (may be inside a container)
+                    if hasattr(widget, '_main_table'):
+                        tab_table_cache[old_idx] = widget._main_table
+                    else:
+                        tab_table_cache[old_idx] = widget
                     widget.setParent(None)
-                    tab_table_cache[old_idx] = widget
 
             points_subtab_current_index = index
+            ctx_ref = getattr(page, "_points_list_ctx", None)
+            if isinstance(ctx_ref, dict):
+                ctx_ref["points_subtab_current_index"] = index
 
-            tab_loading_overlay = TableLoadingOverlay(content_container)
+            # 复用壳层唯一 overlay，禁止每次 switch 新建叠层
+            loading_overlay = PointsPageCreator._ensure_loading_overlay(
+                content_container, loading_overlay
+            )
+            if isinstance(ctx_ref, dict):
+                ctx_ref["loading_overlay"] = loading_overlay
+            loading_overlay.set_message(
+                TableLoadingOverlay.message_for_tab_index(index)
+            )
+            loading_overlay.hide()
+            tab_loading_overlay = loading_overlay
+
             cached_tbl = tab_table_cache.get(index)
             if cached_tbl is not None:
                 try:
                     table = cached_tbl
-                    content_layout.addWidget(table)
+                    container = table.get_action_column_container()
+                    content_layout.addWidget(container)
                     wire_points_table(
                         table, tab_loading_overlay, tab_index=index, cached_hit=True
                     )
+                    tab_loading_overlay.hide()
                     return
                 except RuntimeError:
                     del tab_table_cache[index]
 
-            messagebody_path = global_path_manager.get_messagebody_path()
-            file_path = os.path.join(messagebody_path, page.tab_title, file_ctx["file_name"])
-            ext = os.path.splitext(file_path)[1].lower()
-            current_data = []
+            def _finish_switch(tab_data: list) -> None:
+                nonlocal table
+                try:
+                    _ = content_container.objectName()
+                except RuntimeError:
+                    return
+                _mount_points_table(index, tab_data, tab_loading_overlay, cached_hit=False)
 
-            if ext == '.db':
-                if index == 0 and points_data is not None:
-                    current_data = points_data
-                else:
-                    from utils.file_handler import global_file_handler
-
-                    file_data = global_file_handler.read_file(file_path)
-                    if file_data:
-                        if index == 0:
-                            current_data = file_data.get('points', [])
-                        elif index == 1:
-                            current_data = file_data.get('events', [])
-                        elif index == 2:
-                            current_data = file_data.get('services', [])
-
-            data_type = 'event' if index == 1 else 'service' if index == 2 else None
-            svc_supplier = make_device_points_supplier() if index == 2 else None
-            table = PointsTable(
-                parent=page,
-                file_name=file_name,
-                points_data=current_data,
-                tab_title=page.tab_title,
-                initial_edit_row=-1,
-                tooltip=tooltip,
-                data_type=data_type,
-                loading_overlay=tab_loading_overlay,
-                device_points_supplier=svc_supplier,
-            )
-            tab_table_cache[index] = table
-            content_layout.addWidget(table)
-            wire_points_table(
-                table, tab_loading_overlay, tab_index=index, cached_hit=False
-            )
+            sync_data = _resolve_tab_data_sync(index)
+            if sync_data is not None:
+                _finish_switch(sync_data)
+            else:
+                tab_loading_overlay.show()
+                tab_loading_overlay.raise_()
+                _load_tab_data_async(index, _finish_switch)
 
         # 连接TAB页按钮的点击事件
         for i, btn in enumerate(tab_buttons):
@@ -846,6 +1156,8 @@ class PointsPageCreator:
             "content_container": content_container,
             "content_layout": content_layout,
             "tab_table_cache": tab_table_cache,
+            "file_data_cache": file_data_cache,
+            "points_subtab_current_index": points_subtab_current_index,
             "file_ctx": file_ctx,
             "loading_overlay": loading_overlay,
             "switch_tab": switch_tab,

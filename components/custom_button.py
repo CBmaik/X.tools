@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import QPushButton, QHBoxLayout
+from PyQt6.QtWidgets import QGraphicsOpacityEffect, QPushButton, QHBoxLayout
 from PyQt6.QtCore import Qt, QSize
 from collections import OrderedDict
 
@@ -65,11 +65,62 @@ class IconButton(CustomButton, IconCoreAbstract):
         self.icon_path = icon_path
         self.icon_size = QSize(16, 16)
         self._icon_loaded = False
-        
+        self._nav_active = True
+
         # 延迟加载图标
         if icon_path:
             from PyQt6.QtCore import QTimer
             QTimer.singleShot(0, self._lazy_load_icon)
+
+    def set_nav_emphasis(self, active: bool) -> None:
+        """Sidebar nav: active=full color, inactive=grey/muted."""
+        self._nav_active = bool(active)
+        if self._icon_loaded:
+            self._apply_nav_emphasis()
+
+    def _nav_opacity(self) -> float:
+        if self._nav_active and self.isEnabled():
+            return 1.0
+        if not self.isEnabled():
+            return 0.32
+        return 0.52
+
+    def _apply_nav_emphasis(self) -> None:
+        if not self.icon_path:
+            return
+        if str(self.icon_path).lower().endswith(".svg"):
+            widget = getattr(self, "svg_widget", None)
+            if widget is None:
+                return
+            effect = widget.graphicsEffect()
+            if not isinstance(effect, QGraphicsOpacityEffect):
+                effect = QGraphicsOpacityEffect(widget)
+                widget.setGraphicsEffect(effect)
+            effect.setOpacity(self._nav_opacity())
+            return
+
+        from utils.icon_emphasis import nav_png_icon
+
+        active = bool(self._nav_active and self.isEnabled())
+        icon = nav_png_icon(
+            self.icon_path,
+            self.icon_size,
+            active=active,
+            disabled=not self.isEnabled(),
+        )
+        if icon is not None:
+            self.setIcon(icon)
+            self.setIconSize(self.icon_size)
+
+    def setEnabled(self, enabled: bool) -> None:
+        super().setEnabled(enabled)
+        if self._icon_loaded:
+            self._apply_nav_emphasis()
+
+    def apply_theme(self):
+        super().apply_theme()
+        if self._icon_loaded:
+            self._apply_nav_emphasis()
 
     def _lazy_load_icon(self):
         """延迟加载图标"""
@@ -86,6 +137,7 @@ class IconButton(CustomButton, IconCoreAbstract):
                 self.setIcon(icon)
                 self.setIconSize(self.icon_size)
             self._icon_loaded = True
+            self._apply_nav_emphasis()
             return
         
         # 加载图标
@@ -94,6 +146,7 @@ class IconButton(CustomButton, IconCoreAbstract):
         else:
             self._init_png_icon()
         self._icon_loaded = True
+        self._apply_nav_emphasis()
 
     def _init_png_icon(self):
         """初始化PNG图标"""
@@ -130,6 +183,7 @@ class IconButton(CustomButton, IconCoreAbstract):
                 _store_icon_cache(cache_key, (self.icon_path, self.icon_size))
                 # 将SVG组件添加到布局
                 self.icon_layout.addWidget(self.svg_widget, 0, Qt.AlignmentFlag.AlignCenter)
+                self._apply_nav_emphasis()
         except Exception as e:
             print(f"Failed to load SVG icon: {self.icon_path}, error: {e}")
 
@@ -142,6 +196,8 @@ class IconButton(CustomButton, IconCoreAbstract):
                 self.svg_widget.setFixedSize(self.icon_size)
             else:
                 self.setIconSize(self.icon_size)
+            if self._icon_loaded:
+                self._apply_nav_emphasis()
 
     def update_icon(self, icon_path):
         """更新图标"""

@@ -6,7 +6,6 @@ from typing import Any, Dict, List, Optional
 from PyQt6.QtCore import QObject, QPoint, QThread, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCloseEvent, QShowEvent
 from PyQt6.QtWidgets import (
-    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -18,7 +17,11 @@ from urllib.parse import quote
 
 from components.confirm_dialog import ConfirmDialog
 from components.dialogs.base_dialog import ModalDialog
-from components.dialogs.dialog_chrome import install_dialog_chrome
+from components.dialogs.dialog_chrome import (
+    apply_gateway_close_button_theme,
+    install_dialog_chrome,
+    make_gateway_close_button,
+)
 from components.form_widget import FormWidget
 from components.mqtt.mqtt_action_button import MqttActionButton
 from components.value_edit_widget import default_stored_val_for_import
@@ -56,7 +59,9 @@ class _ModelImportHttpWorker(QObject):
 
 
 class ModelImportDialog(ModalDialog):
-    """模型测点/服务导入弹窗。"""
+    """模型测点/服务/事件导入弹窗。"""
+
+    shell_fill_token = "background"
 
     def __init__(
         self,
@@ -71,10 +76,20 @@ class ModelImportDialog(ModalDialog):
     ):
         super().__init__(parent)
         kind = (import_kind or "points").strip().lower()
-        self._import_kind = "services" if kind == "services" else "points"
+        if kind == "services":
+            self._import_kind = "services"
+        elif kind == "events":
+            self._import_kind = "events"
+        else:
+            self._import_kind = "points"
         self._target_table = target_table if target_table is not None else points_table
 
-        title = "服务导入" if self._import_kind == "services" else "测点导入"
+        if self._import_kind == "services":
+            title = "服务导入"
+        elif self._import_kind == "events":
+            title = "事件导入"
+        else:
+            title = "测点导入"
         self.setWindowTitle(title)
         self.setFixedWidth(560)
         self.setModal(True)
@@ -87,29 +102,53 @@ class ModelImportDialog(ModalDialog):
         self._import_file_path = (import_file_path or "").strip() or None
         self._tab_title = tab_title
         self._file_name = file_name
-        self._import_btn_label = (
-            "服务导入" if self._import_kind == "services" else "测点导入"
-        )
-        self._import_loading_text = (
-            "服务导入中…" if self._import_kind == "services" else "测点导入中…"
-        )
+        if self._import_kind == "services":
+            self._import_btn_label = "服务导入"
+        elif self._import_kind == "events":
+            self._import_btn_label = "事件导入"
+        else:
+            self._import_btn_label = "测点导入"
+        if self._import_kind == "services":
+            self._import_loading_text = "服务导入中…"
+        elif self._import_kind == "events":
+            self._import_loading_text = "事件导入中…"
+        else:
+            self._import_loading_text = "测点导入中…"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 14)
         layout.setSpacing(12)
         install_dialog_chrome(self, layout, title)
 
+        # 与网关注册认证一致的顶栏关闭按钮
+        title_row = QWidget(self)
+        title_layout = QHBoxLayout(title_row)
+        title_layout.setContentsMargins(16, 12, 12, 0)
+        title_layout.setSpacing(0)
+        self._title_label = QLabel(title, title_row)
+        self._title_label.setStyleSheet(
+            global_style_manager.get_style("gateway_dialog", "dialog_title")
+            or global_style_manager.get_style("app_dialog", "header_title")
+            or ""
+        )
+        title_layout.addWidget(self._title_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        title_layout.addStretch(1)
+        self.close_btn = make_gateway_close_button(self.reject, parent=title_row)
+        title_layout.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(title_row)
+
         body = QWidget(self)
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(16, 14, 16, 0)
+        body_layout.setContentsMargins(16, 8, 16, 0)
         body_layout.setSpacing(12)
         layout.addWidget(body, 1)
 
-        hint_text = (
-            "填写环境地址与鉴权信息后，从云端拉取服务列表并写入当前设备。"
-            if self._import_kind == "services"
-            else "填写环境地址与鉴权信息后，从云端拉取模型测点并写入当前设备。"
-        )
+        if self._import_kind == "services":
+            hint_text = "填写环境地址与鉴权信息后，从云端拉取服务列表并写入当前设备。"
+        elif self._import_kind == "events":
+            hint_text = "填写环境地址与鉴权信息后，从云端拉取事件列表并写入当前设备。"
+        else:
+            hint_text = "填写环境地址与鉴权信息后，从云端拉取模型测点并写入当前设备。"
         hint_label = QLabel(hint_text, self)
         hint_label.setWordWrap(True)
         hint_label.setStyleSheet(
@@ -157,10 +196,11 @@ class ModelImportDialog(ModalDialog):
         )
         self.form_widget.add_field(
             field_name="spacetype",
-            field_type="line_edit",
+            field_type="combo_box",
             label_text="spacetype",
             required=True,
-            placeholder="空间类型",
+            editable=False,
+            options=["1", "2", "3"],
         )
         self.form_widget.add_field(
             field_name="authorization",
@@ -202,8 +242,10 @@ class ModelImportDialog(ModalDialog):
         button_layout.addWidget(self.import_btn)
         body_layout.addWidget(button_row)
 
-        self.form_widget.set_value("environment_address", "")
         self._wire_validation_feedback()
+        # 与网关注册认证一致：打开时回填全局缓存（测点/事件/服务共用）
+        self._load_form_cache()
+        self.finished.connect(self._on_dialog_finished_save_cache)
 
         self.adjustSize()
         self.setFixedHeight(self.height())
@@ -218,7 +260,15 @@ class ModelImportDialog(ModalDialog):
         window_style = sm.get_style("window", "model_import_dialog")
         if window_style:
             self.setStyleSheet(window_style)
-        if hasattr(self, '_chrome_header'):
+        if hasattr(self, "_title_label") and self._title_label:
+            self._title_label.setStyleSheet(
+                sm.get_style("gateway_dialog", "dialog_title")
+                or sm.get_style("app_dialog", "header_title")
+                or ""
+            )
+        if hasattr(self, "close_btn") and self.close_btn:
+            apply_gateway_close_button_theme(self.close_btn)
+        if hasattr(self, "_chrome_header"):
             self._chrome_header.apply_theme()
         if hasattr(self, "_hint_label") and self._hint_label:
             self._hint_label.setStyleSheet(
@@ -237,7 +287,58 @@ class ModelImportDialog(ModalDialog):
         if self._import_thread is not None and self._import_thread.isRunning():
             event.ignore()
             return
+        self._save_form_cache()
         super().closeEvent(event)
+
+    def _load_form_cache(self) -> None:
+        """加载全局导入表单缓存并回填（与网关注册 load_cached_config 一致）。"""
+        try:
+            from utils.model_import_cache import (
+                FORM_FIELDS,
+                environment_address_history,
+                load,
+            )
+
+            cached = load()
+            history = environment_address_history(cached)
+            combo = self.form_widget.fields.get("environment_address")
+            if combo is not None and history:
+                combo.blockSignals(True)
+                try:
+                    combo.clear()
+                    for addr in history:
+                        combo.addItem(addr)
+                finally:
+                    combo.blockSignals(False)
+
+            for key in FORM_FIELDS:
+                val = cached.get(key)
+                if val is None:
+                    continue
+                text = str(val).strip()
+                if text:
+                    self.form_widget.set_value(key, text)
+
+            # 无缓存时 spacetype 默认 3
+            if not str(self.form_widget.get_value("spacetype") or "").strip():
+                self.form_widget.set_value("spacetype", "3")
+        except Exception as e:
+            global_logger.debug(f"加载模型导入表单缓存失败: {e}")
+            try:
+                self.form_widget.set_value("spacetype", "3")
+            except Exception:
+                pass
+
+    def _save_form_cache(self) -> None:
+        try:
+            from utils.model_import_cache import save
+
+            save(self.get_form_values())
+        except Exception as e:
+            global_logger.debug(f"保存模型导入表单缓存失败: {e}")
+
+    def _on_dialog_finished_save_cache(self, _result: int = 0) -> None:
+        self._save_form_cache()
 
     def _wire_validation_feedback(self) -> None:
         self._field_base_styles: Dict[str, str] = {}
@@ -343,6 +444,7 @@ class ModelImportDialog(ModalDialog):
         self._import_worker = None
 
     def _on_import_http_finished(self, resp: Dict[str, Any]) -> None:
+        async_merge = False
         try:
             err = resp.get("error")
             if err:
@@ -356,45 +458,63 @@ class ModelImportDialog(ModalDialog):
                     ConfirmDialog.show_warning(self, "导入失败", payload)
                     return
                 rows, api_msg = payload
-                list_hint = (
-                    "接口返回中未包含服务列表（data.data）。"
-                    if self._import_kind == "services"
-                    else "接口返回中未包含测点列表（data.data）。"
-                )
+                if self._import_kind == "services":
+                    list_hint = "接口返回中未包含服务列表（data.data）。"
+                elif self._import_kind == "events":
+                    list_hint = "接口返回中未包含事件列表（data.data）。"
+                else:
+                    list_hint = "接口返回中未包含测点列表（data.data）。"
                 if not rows:
                     hint = api_msg or list_hint
                     ConfirmDialog.show_info(self, "提示", hint)
                     return
                 if not self._import_file_path:
-                    entity = "服务" if self._import_kind == "services" else "测点"
+                    if self._import_kind == "services":
+                        entity = "服务"
+                    elif self._import_kind == "events":
+                        entity = "事件"
+                    else:
+                        entity = "测点"
                     ConfirmDialog.show_warning(
                         self, "无法保存", f"未绑定当前设备文件路径，{entity}未写入。"
                     )
                     return
-                pt_added = 0
-                if self._import_kind == "services":
-                    added, skip_msg = self._merge_services_into_device_file(rows)
-                    pt_added, pt_skip = self._merge_service_point_identifiers_into_points(
-                        rows
-                    )
-                    detail = f"新增服务 {added} 条。"
-                    if pt_added > 0:
-                        detail += f" 新增关联测点 {pt_added} 条。"
-                    if pt_skip:
-                        skip_msg = (
-                            f"{skip_msg}\n{pt_skip}" if skip_msg else pt_skip
+                captured_api_msg = api_msg
+
+                def _merge_import_payload() -> dict:
+                    pt_added = 0
+                    updated = 0
+                    merged_rows: List[Dict[str, Any]] = []
+                    if self._import_kind == "services":
+                        added, skip_msg, merged_rows = self._merge_services_into_device_file(rows)
+                        pt_added, pt_skip = self._merge_service_point_identifiers_into_points(
+                            rows
                         )
-                else:
-                    added, skip_msg = self._merge_points_into_device_file(rows)
-                    detail = f"新增测点 {added} 条。"
-                if skip_msg:
-                    detail = f"{detail}\n{skip_msg}"
-                if api_msg:
-                    detail = f"{api_msg}\n\n{detail}"
-                if added > 0 or pt_added > 0:
-                    ConfirmDialog.show_info(self, "导入完成", detail)
-                else:
-                    ConfirmDialog.show_warning(self, "导入结果", detail)
+                        if pt_skip:
+                            skip_msg = (
+                                f"{skip_msg}\n{pt_skip}" if skip_msg else pt_skip
+                            )
+                    elif self._import_kind == "events":
+                        added, updated, skip_msg, merged_rows = self._merge_events_into_device_file(rows)
+                    else:
+                        added, skip_msg, merged_rows = self._merge_points_into_device_file(rows)
+                    return {
+                        "added": added,
+                        "updated": updated,
+                        "pt_added": pt_added,
+                        "skip_msg": skip_msg,
+                        "api_msg": captured_api_msg,
+                        "merged": merged_rows,
+                    }
+
+                from utils.async_utils import run_async
+
+                async_merge = True
+                run_async(
+                    _merge_import_payload,
+                    callback=lambda result: self._on_import_merge_finished(result),
+                )
+                return
             else:
                 msg = f"HTTP {code}" if code is not None else "无状态码"
                 body = (resp.get("content") or "")[:500]
@@ -402,7 +522,8 @@ class ModelImportDialog(ModalDialog):
                     msg = f"{msg}\n\n{body}"
                 ConfirmDialog.show_warning(self, "响应异常", msg)
         finally:
-            self._end_import_loading()
+            if not async_merge:
+                self._end_import_loading()
 
     @staticmethod
     def _extract_model_point_rows(body: Any) -> List[Dict[str, Any]]:
@@ -499,18 +620,66 @@ class ModelImportDialog(ModalDialog):
             )
         return rows, api_msg
 
+    def _on_import_merge_finished(self, result) -> None:
+        self._end_import_loading()
+        if not result.get("success"):
+            ConfirmDialog.show_error(
+                self, "导入失败", str(result.get("error") or "合并写入失败")
+            )
+            return
+        self._save_form_cache()
+        payload = result.get("data") or {}
+        added = int(payload.get("added") or 0)
+        updated = int(payload.get("updated") or 0)
+        pt_added = int(payload.get("pt_added") or 0)
+        skip_msg = str(payload.get("skip_msg") or "")
+        api_msg = str(payload.get("api_msg") or "")
+        merged_rows = payload.get("merged") or []
+        if self._import_kind == "services":
+            detail = f"新增服务 {added} 条。"
+            if pt_added > 0:
+                detail += f" 新增关联测点 {pt_added} 条。"
+        elif self._import_kind == "events":
+            detail = f"新增事件 {added} 条。"
+            if updated > 0:
+                detail += f" 更新事件 {updated} 条。"
+        else:
+            detail = f"新增测点 {added} 条。"
+        if skip_msg:
+            detail = f"{detail}\n{skip_msg}"
+        if api_msg:
+            detail = f"{api_msg}\n\n{detail}"
+        if added > 0 or pt_added > 0 or updated > 0:
+            ConfirmDialog.show_info(self, "导入完成", detail)
+        else:
+            ConfirmDialog.show_warning(self, "导入结果", detail)
+        if merged_rows:
+            self._refresh_target_table_ui(merged_rows)
+        if self._target_table is not None and hasattr(self._target_table, "refresh_data"):
+            try:
+                self._target_table.refresh_data()
+            except Exception:
+                pass
+        # 事件导入后失效事件报文上报索引，使新条件即时生效
+        if self._import_kind == "events" and self._import_file_path:
+            try:
+                from utils.mqtt.event_report_manager import global_event_report_manager
+                global_event_report_manager.invalidate(self._import_file_path)
+            except Exception:
+                pass
+
     def _merge_points_into_device_file(
         self, rows: List[Dict[str, Any]]
-    ) -> tuple[int, str]:
+    ) -> tuple[int, str, List[Dict[str, Any]]]:
         """将模型测点合并进当前设备 DB（按 key 去重，仅追加新 key）。"""
         fp = self._import_file_path
         if not fp:
-            return 0, ""
+            return 0, "", []
         try:
             file_data = global_file_handler.read_file(fp) or {}
         except Exception as e:
             global_logger.error(f"模型导入读取设备文件失败: {fp}, {e}")
-            return 0, f"读取设备文件失败: {e}"
+            return 0, f"读取设备文件失败: {e}", []
 
         existing: List[Dict[str, Any]] = list(file_data.get("points") or [])
         existing_keys = {
@@ -543,11 +712,11 @@ class ModelImportDialog(ModalDialog):
             skip = "未新增测点（标识符均已存在或无效）。"
             if dup_in_payload:
                 skip += f" 响应内重复标识符 {dup_in_payload} 条已忽略。"
-            return 0, skip
+            return 0, skip, []
 
         ok = global_file_handler.update_points_data(fp, merged)
         if not ok:
-            return 0, "写入设备文件失败。"
+            return 0, "写入设备文件失败。", []
 
         try:
             from utils.mqtt.device_source_sync import resolve_tab_title_from_device_path
@@ -559,24 +728,23 @@ class ModelImportDialog(ModalDialog):
         except Exception as e:
             global_logger.debug(f"模型导入后 MQTT 通知: {e}")
 
-        self._refresh_target_table_ui(merged)
         extra = ""
         if dup_in_payload:
             extra = f" 响应内重复标识符 {dup_in_payload} 条已忽略。"
-        return added, extra
+        return added, extra, merged
 
     def _merge_services_into_device_file(
         self, rows: List[Dict[str, Any]]
-    ) -> tuple[int, str]:
+    ) -> tuple[int, str, List[Dict[str, Any]]]:
         """将模型服务合并进当前设备 DB（按 identifier 去重，仅追加新服务）。"""
         fp = self._import_file_path
         if not fp:
-            return 0, ""
+            return 0, "", []
         try:
             file_data = global_file_handler.read_file(fp) or {}
         except Exception as e:
             global_logger.error(f"服务导入读取设备文件失败: {fp}, {e}")
-            return 0, f"读取设备文件失败: {e}"
+            return 0, f"读取设备文件失败: {e}", []
 
         existing: List[Dict[str, Any]] = list(file_data.get("services") or [])
         existing_ids = {
@@ -609,11 +777,11 @@ class ModelImportDialog(ModalDialog):
             skip = "未新增服务（标识符均已存在或无效）。"
             if dup_in_payload:
                 skip += f" 响应内重复标识符 {dup_in_payload} 条已忽略。"
-            return 0, skip
+            return 0, skip, []
 
         ok = global_file_handler.update_db_file(fp, merged, "services")
         if not ok:
-            return 0, "写入设备文件失败。"
+            return 0, "写入设备文件失败。", []
 
         try:
             from utils.mqtt.device_source_sync import resolve_tab_title_from_device_path
@@ -625,11 +793,87 @@ class ModelImportDialog(ModalDialog):
         except Exception as e:
             global_logger.debug(f"服务导入后 MQTT 通知: {e}")
 
-        self._refresh_target_table_ui(merged)
         extra = ""
         if dup_in_payload:
             extra = f" 响应内重复标识符 {dup_in_payload} 条已忽略。"
-        return added, extra
+        return added, extra, merged
+
+    def _merge_events_into_device_file(
+        self, rows: List[Dict[str, Any]]
+    ) -> tuple[int, int, str, List[Dict[str, Any]]]:
+        """将模型事件合并进当前设备 DB（按 identifier 去重；已存在则 upsert 覆盖完整字段）。"""
+        from utils.event_import_mapper import cloud_row_to_event, event_record_is_incomplete
+
+        fp = self._import_file_path
+        if not fp:
+            return 0, 0, "", []
+        try:
+            file_data = global_file_handler.read_file(fp) or {}
+        except Exception as e:
+            global_logger.error(f"事件导入读取设备文件失败: {fp}, {e}")
+            return 0, 0, f"读取设备文件失败: {e}", []
+
+        existing: List[Dict[str, Any]] = list(file_data.get("events") or [])
+        index_by_id: Dict[str, int] = {}
+        for i, ev in enumerate(existing):
+            if not isinstance(ev, dict):
+                continue
+            eid = str(ev.get("identifier") or ev.get("code") or "").strip()
+            if eid:
+                index_by_id[eid] = i
+
+        ts_ms = int(time.time() * 1000)
+        merged = list(existing)
+        added = 0
+        updated = 0
+        dup_in_payload = 0
+        seen_new: set[str] = set()
+
+        for row in rows:
+            ev = cloud_row_to_event(row, ts_ms)
+            if not ev:
+                continue
+            eid = ev["identifier"]
+            if eid in seen_new:
+                dup_in_payload += 1
+                continue
+            seen_new.add(eid)
+            if eid in index_by_id:
+                old = merged[index_by_id[eid]]
+                if old != ev or event_record_is_incomplete(old):
+                    merged[index_by_id[eid]] = ev
+                    updated += 1
+                continue
+            merged.append(ev)
+            index_by_id[eid] = len(merged) - 1
+            added += 1
+
+        if added == 0 and updated == 0:
+            skip = "未新增或更新事件（标识符均已存在且数据完整，或响应无效）。"
+            if dup_in_payload:
+                skip += f" 响应内重复标识符 {dup_in_payload} 条已忽略。"
+            return 0, 0, skip, list(merged) if merged else []
+
+        ok = global_file_handler.update_db_file(fp, merged, "events")
+        if not ok:
+            return 0, 0, "写入设备文件失败。", []
+
+        try:
+            from utils.mqtt.device_source_sync import resolve_tab_title_from_device_path
+            from utils.mqtt import global_mqtt_manager
+
+            tab_t = resolve_tab_title_from_device_path(fp)
+            if tab_t:
+                global_mqtt_manager.notify_device_source_changed(tab_t, fp, False)
+        except Exception as e:
+            global_logger.debug(f"事件导入后 MQTT 通知: {e}")
+
+        extra = ""
+        if updated > 0:
+            extra = f"更新事件 {updated} 条。"
+        if dup_in_payload:
+            extra += f" 响应内重复标识符 {dup_in_payload} 条已忽略。"
+        return added, updated, extra, merged
 
     def _refresh_target_table_ui(self, merged_rows: List[Dict[str, Any]]) -> None:
         tbl = self._target_table
@@ -830,6 +1074,11 @@ class ModelImportDialog(ModalDialog):
             "ts": ts_ms,
         }
 
+    @staticmethod
+    def _row_to_event(row: Dict[str, Any], ts_ms: int) -> Optional[Dict[str, Any]]:
+        from utils.event_import_mapper import cloud_row_to_event
+        return cloud_row_to_event(row, ts_ms)
+
     def _build_import_url(self, environment_base: str, model_uid: str) -> str:
         """环境地址 + 分页接口；仅 modelUid 在查询串中（URL 编码）。"""
         base = (environment_base or "").strip().rstrip("/")
@@ -838,6 +1087,11 @@ class ModelImportDialog(ModalDialog):
             return (
                 f"{base}/api/iotCloudDevice/deviceModelService/pageList"
                 f"?pageNum=1&pageSize=9999&modelUid={mu}&modelServiceIdentifierOrName="
+            )
+        if self._import_kind == "events":
+            return (
+                f"{base}/api/iotCloudDevice/deviceModelEvent/pageList"
+                f"?pageNum=1&pageSize=9999&modelUid={mu}&modelEventIdentifierOrName="
             )
         return (
             f"{base}/api/iotCloudDevice/deviceModelPoint/pageList"
@@ -885,7 +1139,7 @@ class ModelImportDialog(ModalDialog):
 
         space_type = (values.get("spacetype") or "").strip()
         if not space_type:
-            self._show_validation_hint("请先填写 spacetype。", "spacetype")
+            self._show_validation_hint("请先选择 spacetype。", "spacetype")
             return
 
         authorization = (values.get("authorization") or "").strip()
@@ -894,15 +1148,21 @@ class ModelImportDialog(ModalDialog):
             return
 
         if not self._import_file_path:
-            entity = "服务" if self._import_kind == "services" else "测点"
+            if self._import_kind == "services":
+                entity = "服务"
+            elif self._import_kind == "events":
+                entity = "事件"
+            else:
+                entity = "测点"
             self._show_validation_hint(f"未绑定当前设备文件，无法保存{entity}。")
             return
         if not str(self._import_file_path).lower().endswith(".db"):
-            hint = (
-                "当前文件不是 DB 设备库，无法导入服务。"
-                if self._import_kind == "services"
-                else "当前文件不是 DB 设备库，无法导入测点。"
-            )
+            if self._import_kind == "services":
+                hint = "当前文件不是 DB 设备库，无法导入服务。"
+            elif self._import_kind == "events":
+                hint = "当前文件不是 DB 设备库，无法导入事件。"
+            else:
+                hint = "当前文件不是 DB 设备库，无法导入测点。"
             self._show_validation_hint(hint)
             return
 

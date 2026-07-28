@@ -11,9 +11,9 @@ from PyQt6.QtCore import QObject, QRunnable, QThreadPool, Qt, pyqtSignal
 
 from utils.logger import debug_log, global_logger
 from utils.publish_read_service import get_point_latest_for_file
-from utils.publish_scope import PublishScope
+from utils.publish_scope import PublishScope, normalize_publish_data_type
 
-FileKey = Tuple[str, str]
+FileKey = Tuple[str, str, str]
 HydrateCallback = Callable[[], None]
 
 
@@ -30,6 +30,16 @@ def _is_qt_alive(obj) -> bool:
             return True
         except RuntimeError:
             return False
+
+
+def _make_file_key(
+    tab_title: str, file_name: str, data_type: str | None = "point"
+) -> FileKey:
+    return (
+        str(tab_title or ""),
+        str(file_name or ""),
+        normalize_publish_data_type(data_type),
+    )
 
 
 @dataclass
@@ -67,7 +77,7 @@ class _HydrateTask(QRunnable):
 
 
 class PublishHydrator(QObject):
-    """(tab, file) 共享一次全文件 point_latest 读 + 首开灌 Store。"""
+    """(tab, file, data_type) 共享一次全文件 point_latest 读 + 首开灌 Store。"""
 
     hydrate_completed = pyqtSignal(object, int, object, object)
 
@@ -117,8 +127,13 @@ class PublishHydrator(QObject):
     def invalidate_table(self, table) -> None:
         self.next_generation(table)
 
-    def invalidate(self, tab_title: str, file_name: str) -> None:
-        key = (str(tab_title), str(file_name))
+    def invalidate(
+        self,
+        tab_title: str,
+        file_name: str,
+        data_type: str | None = "point",
+    ) -> None:
+        key = _make_file_key(tab_title, file_name, data_type)
         with self._entries_lock:
             self._entries.pop(key, None)
 
@@ -130,7 +145,9 @@ class PublishHydrator(QObject):
         if scope is None:
             return
         generation = self.current_generation(table)
-        file_key = (scope.tab_title, scope.file_name)
+        file_key = _make_file_key(
+            scope.tab_title, scope.file_name, scope.data_type
+        )
         self._table_refs[id(table)] = weakref.ref(table)
 
         with self._entries_lock:
@@ -156,12 +173,13 @@ class PublishHydrator(QObject):
         callback: HydrateCallback,
         delay_seconds: float = 2.0,
         limit: int = 10000,
+        data_type: str = "point",
     ) -> None:
         """非活动表索引 warm（兼容原 PublishWarmService）。"""
         if not tab_title or not file_name:
             return
-        scope = PublishScope.from_parts(tab_title, file_name)
-        key = (scope.tab_title, scope.file_name)
+        scope = PublishScope.from_parts(tab_title, file_name, data_type=data_type)
+        key = _make_file_key(scope.tab_title, scope.file_name, scope.data_type)
 
         with self._entries_lock:
             entry = self._entries.get(key)
@@ -213,7 +231,7 @@ class PublishHydrator(QObject):
                     callbacks = list(entry.callbacks)
 
                 debug_log(
-                    f"[PublishHydrator] background warm: {key[1]}, {len(rows)} 行"
+                    f"[PublishHydrator] background warm: {key[1]}/{key[2]}, {len(rows)} 行"
                 )
                 for cb in callbacks:
                     self._safe_invoke(cb, key)
@@ -228,18 +246,31 @@ class PublishHydrator(QObject):
                 for cb in callbacks:
                     self._safe_invoke(cb, key)
 
-        threading.Thread(target=_deferred, daemon=True, name=f"HydratorBg-{file_name}").start()
+        threading.Thread(
+            target=_deferred, daemon=True, name=f"HydratorBg-{file_name}"
+        ).start()
 
-    def get_cached_rows(self, tab_title: str, file_name: str) -> Optional[list]:
-        key = (str(tab_title), str(file_name))
+    def get_cached_rows(
+        self,
+        tab_title: str,
+        file_name: str,
+        data_type: str = "point",
+    ) -> Optional[list]:
+        key = _make_file_key(tab_title, file_name, data_type)
         with self._entries_lock:
             entry = self._entries.get(key)
             if entry is not None and entry.hydrated:
                 return entry.rows
         return None
 
-    def get_batch_from_cache(self, tab_title: str, file_name: str, keys: list) -> dict:
-        rows = self.get_cached_rows(tab_title, file_name)
+    def get_batch_from_cache(
+        self,
+        tab_title: str,
+        file_name: str,
+        keys: list,
+        data_type: str = "point",
+    ) -> dict:
+        rows = self.get_cached_rows(tab_title, file_name, data_type=data_type)
         if not rows or not keys:
             return {}
         lookup = {

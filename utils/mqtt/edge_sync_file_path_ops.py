@@ -88,6 +88,30 @@ def apply_file_path_payload(payload, device_key, client_id):
             f"filePath响应中无points、events或services数据，跳过文件更新，"
             f"设备: {device_key}，客户端ID: {client_id}"
         )
+        return
+
+    try:
+        from utils.data_change_notifier import global_data_change_notifier
+        from utils.mqtt.edge_sync_device_index import find_file_by_dev_key
+        from utils.mqtt.mqtt_manager import global_mqtt_manager
+        from utils.tab_device_paths import resolve_file_name_from_path
+        from utils.tab_device_service import TabDeviceService
+
+        file_path = find_file_by_dev_key(device_key, client_id)
+        if file_path:
+            file_name = resolve_file_name_from_path(file_path)
+            if file_name:
+                points_count, events_count, services_count, _, _, _ = (
+                    TabDeviceService.get_file_info(client_id, file_name)
+                )
+                global_data_change_notifier.notify_file_stats_absolute(
+                    file_path, points_count, events_count, services_count
+                )
+            global_mqtt_manager.notify_device_source_changed(client_id, file_path, False)
+    except Exception as e:
+        global_logger.debug(
+            f"filePath 写入后通知设备源变更失败: {e}，设备: {device_key}，客户端ID: {client_id}"
+        )
 
 
 def fetch_and_process_file_path(url, device_key, client_id):

@@ -6,7 +6,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from PyQt6.QtCore import QEvent, QPoint, Qt
-from PyQt6.QtWidgets import QApplication, QListView
+from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QStandardItemModel, QStandardItem
 
 
@@ -47,7 +47,7 @@ class TestLogTextSelectionDestruction(unittest.TestCase):
                            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, 
                            Qt.KeyboardModifier.NoModifier)
         try:
-            result = controller.eventFilter(viewport, event)
+            controller.eventFilter(viewport, event)
         except RuntimeError as e:
             if "wrapped C/C++ object" in str(e):
                 self.fail(f"eventFilter 抛出 RuntimeError: {e}")
@@ -111,7 +111,7 @@ class TestLogTextSelectionDestruction(unittest.TestCase):
         del view
         
         try:
-            result = controller._display_text_at(0)
+            controller._display_text_at(0)
         except RuntimeError as e:
             if "wrapped C/C++ object" in str(e):
                 self.fail(f"_display_text_at 抛出 RuntimeError: {e}")
@@ -132,7 +132,7 @@ class TestLogTextSelectionDestruction(unittest.TestCase):
         del view
         
         try:
-            result = controller.hit_test_viewport(QPoint(10, 10))
+            controller.hit_test_viewport(QPoint(10, 10))
         except RuntimeError as e:
             if "wrapped C/C++ object" in str(e):
                 self.fail(f"hit_test_viewport 抛出 RuntimeError: {e}")

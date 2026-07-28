@@ -1,0 +1,11 @@
+{
+  "mode": "scripted",
+  "loginUrl": "https://example.com/login",
+  "userSelector": "#username",
+  "passSelector": "#password",
+  "submitSelector": "button[type=submit]",
+  "successUrl": "https://example.com/dashboard",
+  "userEnv": "PERF_LOGIN_USER",
+  "passEnv": "PERF_LOGIN_PASS",
+  "keepState": true
+}

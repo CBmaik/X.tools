@@ -7,7 +7,7 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
     return {
             "dialog": """QDialog {
-    background: #222222;
+    background: transparent;
     color: rgba(255, 255, 255, 0.92);
 }
 QScrollArea {

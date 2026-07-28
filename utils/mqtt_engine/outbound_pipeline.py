@@ -112,6 +112,18 @@ class MqttOutboundPipeline:
         if not built:
             return 0
 
+        # 组装期间队列可能已积压：仍尽量发出已组装报文，但若已断连则直接放弃
+        if connected_check and not connected_check():
+            return 0
+        if publish_queue is not None:
+            queue_stats = publish_queue.get_stats()
+            if should_defer_outbound_publish(queue_stats, connected=True):
+                logger.debug(
+                    f"出站 publish 组装后积压，限速发送已组装报文: "
+                    f"built={len(built)}, depth={queue_stats.get('queue_depth')}, "
+                    f"tab={self._ctx.tab_title}"
+                )
+
         from utils.mqtt_engine.publish_backpressure import publish_merge_allowed
 
         if publish_merge_allowed() and len(built) > 1:
@@ -137,19 +149,30 @@ class MqttOutboundPipeline:
         return published
 
     def _build_parallel(self, valid, cancel_check, connected_check, mqtt_client=None):
-        """限流并行 submit，避免单轮占满全局线程池。"""
+        """限流并行 submit，避免单轮占满全局线程池；积压时停止提交新组装。"""
         base_parallel = outbound_build_parallel_max()
         publish_queue = getattr(mqtt_client, "_x_publish_queue", None) if mqtt_client else None
-        queue_stats = publish_queue.get_stats() if publish_queue else None
-        from .publish_backpressure import effective_outbound_build_parallel
+        from .publish_backpressure import (
+            effective_outbound_build_parallel,
+            should_defer_outbound_publish,
+        )
+
+        def _queue_stats():
+            return publish_queue.get_stats() if publish_queue else None
+
+        def _connected():
+            if connected_check:
+                return bool(connected_check())
+            return True
 
         max_parallel = effective_outbound_build_parallel(
             base=base_parallel,
-            queue_stats=queue_stats,
+            queue_stats=_queue_stats(),
         )
         pending = {}
         built = []
         req_iter = iter(valid)
+        stop_submit = False
 
         def _drain_done(done_futs):
             for fut in done_futs:
@@ -170,10 +193,25 @@ class MqttOutboundPipeline:
                     logger.warning(f"获取消息失败，跳过发布: {req.file_path}")
 
         while True:
-            while len(pending) < max_parallel:
+            if not stop_submit:
+                stats = _queue_stats()
+                max_parallel = effective_outbound_build_parallel(
+                    base=base_parallel,
+                    queue_stats=stats,
+                )
+                if should_defer_outbound_publish(stats, connected=_connected()):
+                    stop_submit = True
+                    logger.debug(
+                        f"出站 assemble 中止新提交: backlog, built={len(built)}, "
+                        f"pending={len(pending)}, tab={self._ctx.tab_title}"
+                    )
+
+            while not stop_submit and len(pending) < max_parallel:
                 if cancel_check and cancel_check():
+                    stop_submit = True
                     break
-                if connected_check and not connected_check():
+                if not _connected():
+                    stop_submit = True
                     break
                 try:
                     req = next(req_iter)
@@ -190,7 +228,7 @@ class MqttOutboundPipeline:
 
             if cancel_check and cancel_check():
                 break
-            if connected_check and not connected_check():
+            if not _connected():
                 break
 
         if pending:

@@ -16,6 +16,10 @@ class MiniSpinnerWidget(QWidget):
         self.setFixedSize(size, size)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
+    def set_accent(self, color: QColor):
+        self._accent = color or QColor(13, 148, 136, 230)
+        self.update()
+
     def start(self):
         if not self._timer.isActive():
             self._timer.start(30)

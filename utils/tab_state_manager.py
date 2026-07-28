@@ -6,6 +6,7 @@ from utils.folder_manager import global_folder_manager
 from utils.mqtt import global_mqtt_manager, MqttConnectionStatus
 from utils.logger import global_logger
 from utils.path_manager import global_path_manager
+from utils.tab_helper import get_tab_title_for_save, resolve_truncated_tab_title
 
 class TabStateManager(QWidget):
     """标签页状态管理器，负责标签页状态的保存、加载和管理"""
@@ -39,7 +40,10 @@ class TabStateManager(QWidget):
         try:
             # 构建页签状态数据
             tab_state = {
-                'tabs': [label.text() for label in tab_labels],
+                'tabs': [
+                    get_tab_title_for_save(page, label)
+                    for page, label in zip(tab_pages, tab_labels)
+                ],
                 'active_tab_index': active_tab_index,
                 'tab_states': [page_data.get('is_mqtt_config_showing', False) for page_data in tab_pages],
                 'current_files': [page_data.get('current_file', '') for page_data in tab_pages],
@@ -131,11 +135,12 @@ class TabStateManager(QWidget):
                 tabs = ['冰魄']
 
             # 增强验证：清理无效或重复的页签标题
+            config_dir = global_path_manager.get_config_path()
             valid_tabs = []
             seen_titles = set()
             for title in tabs:
                 if title and isinstance(title, str) and title.strip():
-                    clean_title = title.strip()
+                    clean_title = resolve_truncated_tab_title(title.strip(), config_dir)
                     if clean_title not in seen_titles:
                         valid_tabs.append(clean_title)
                         seen_titles.add(clean_title)
@@ -182,6 +187,9 @@ class TabStateManager(QWidget):
                 self.parent.update_add_tab_button_visibility()
                 self.parent.update_tab_style()
                 QTimer.singleShot(0, self.parent.update_tab_style)
+                prompt = getattr(self.parent, "maybe_prompt_gateway_setup", None)
+                if callable(prompt):
+                    prompt(delay_ms=200)
 
     def _restore_add_tabs_batch(self):
         """段 B：每批添加 2 个页签，批次间让出事件循环。"""
@@ -278,7 +286,19 @@ class TabStateManager(QWidget):
                 self.parent.tab_page_switcher.show_other_page(self.parent)
 
             self.parent.update_tab_style()
+            # 活动索引已落定：按真实 active 重算宽度并对齐滑动胶囊
+            update_widths = getattr(self.parent, "update_tab_widths", None)
+            if callable(update_widths):
+                update_widths()
+            else:
+                sync_chrome = getattr(self.parent, "sync_tab_slide_chrome", None)
+                if callable(sync_chrome):
+                    sync_chrome(animated=False)
             QTimer.singleShot(0, self.parent.update_tab_style)
+            # 布局完成后再次对齐，避免 init 时 geometry 未稳定导致胶囊偏位
+            deferred_sync = getattr(self.parent, "sync_tab_slide_chrome", None)
+            if callable(deferred_sync):
+                QTimer.singleShot(0, lambda: deferred_sync(animated=False))
             main_window = getattr(self.parent, "main_window", None)
             if main_window is not None:
                 ensure_styles = getattr(main_window, "_ensure_tab_styles_applied", None)
@@ -291,6 +311,10 @@ class TabStateManager(QWidget):
             self.parent.tab_changed.emit(new_page_data['title'])
 
             global_logger.info('页签状态加载成功')
+            # 启动后活动页签若完全无数据，引导网关注册（每页签仅首次）
+            prompt = getattr(self.parent, "maybe_prompt_gateway_setup", None)
+            if callable(prompt):
+                prompt(delay_ms=200)
         except Exception as e:
             global_logger.error(f'恢复页签状态失败: {e}', exc_info=True)
         finally:

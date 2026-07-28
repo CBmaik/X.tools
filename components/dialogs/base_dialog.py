@@ -5,8 +5,8 @@
 所有自定义弹窗应继承 ModalDialog。
 """
 
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QWidget, QApplication
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
+from PyQt6.QtWidgets import QDialog, QWidget, QApplication
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QKeyEvent, QGuiApplication
 
 from .dialog_overlay import (
@@ -16,6 +16,7 @@ from .dialog_overlay import (
     ANIMATION_DURATION,
     OVERLAY_OPACITY,
 )
+from .rounded_dialog_shell import RoundedDialogShellMixin
 
 
 class DialogMixin:
@@ -218,8 +219,8 @@ class DialogMixin:
         self.activateWindow()
 
 
-class ModalDialog(DialogMixin, QDialog):
-    """带蒙版的标准模态弹窗，蒙版与弹窗透明度同步动画。"""
+class ModalDialog(RoundedDialogShellMixin, DialogMixin, QDialog):
+    """带蒙版的标准模态弹窗，蒙版与弹窗透明度同步动画；统一圆角外壳。"""
 
     close_on_esc = True
 
@@ -233,6 +234,7 @@ class ModalDialog(DialogMixin, QDialog):
         self._is_showing = False
         self._is_closing = False
         self._finish_code = None
+        self._init_rounded_shell()
 
     def _cancel_close_fade_fallback(self) -> None:
         timer = getattr(self, '_close_fade_fallback_timer', None)

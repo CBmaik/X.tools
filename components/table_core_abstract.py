@@ -1,7 +1,6 @@
-from PyQt6.QtWidgets import QFrame, QHeaderView, QStyleFactory, QTableView
+from PyQt6.QtWidgets import QFrame, QHeaderView, QStyleFactory, QTableView, QWidget
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
-from datetime import datetime
+from PyQt6.QtGui import QColor, QPalette
 
 from utils.qt_font_utils import bold_header_font_for_widget
 
@@ -12,6 +11,7 @@ from components.common.edit_widget_styles import (
 )
 from components.table.checkbox_indicator import table_view_checkbox_indicator_qss
 from components.table.checkbox_column_delegate import CheckboxColumnDelegate
+from components.table.theme_aware_table_delegate import ThemeAwareTableDelegate
 
 _TABLE_HEADER_ALIGNMENT = (
     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -22,24 +22,31 @@ _TABLE_CHROME_CONFIGURED_PROP = "_table_chrome_configured"
 def build_table_view_stylesheet() -> str:
     from utils.theme_palette import is_app_dark, text_header, text_primary
 
+    from utils.design_tokens import color as token_color
+
+    dark = is_app_dark()
     text = text_primary()
     header_text = text_header()
-    if is_app_dark():
+    link_color = token_color("link", dark=dark)
+    link_hover = token_color("primary-hover", dark=dark)
+    # 表头底部分隔用 border token，避免 Fusion 残留暖色细线
+    header_bottom = token_color("border", dark=dark)
+    # 列间竖线弱于底边，仅表头可见
+    header_vdiv = token_color("border-subtle", dark=dark)
+    # 选中行不铺底色（避免主表/固定操作列接缝处色块断裂）
+    sel_bg = "transparent"
+    if dark:
         table_bg = "transparent"
-        header_bg = "rgba(255, 255, 255, 0.04)"
+        header_bg = "rgba(255, 255, 255, 0.06)"
         alternate_bg = "rgba(255, 255, 255, 0.03)"
         edit_row_bg = "rgba(255, 255, 255, 0.05)"
         item_pad = "8px 10px"
-        link_color = "#4da3ff"
-        link_hover = "#7bb8ff"
     else:
         table_bg = "transparent"
-        header_bg = "rgba(0, 0, 0, 0.025)"
+        header_bg = "rgba(0, 0, 0, 0.04)"
         alternate_bg = "rgba(0, 0, 0, 0.022)"
         edit_row_bg = "rgba(0, 0, 0, 0.03)"
         item_pad = "8px 12px"
-        link_color = "#005a9e"
-        link_hover = "#0D9488"
     return (
         f"""
             QTableView {{
@@ -49,7 +56,7 @@ def build_table_view_stylesheet() -> str:
                 gridline-color: transparent;
                 outline: none;
                 show-decoration-selected: 0;
-                selection-background-color: transparent;
+                selection-background-color: {sel_bg};
                 selection-color: {text};
                 alternate-background-color: {alternate_bg};
             }}
@@ -58,17 +65,17 @@ def build_table_view_stylesheet() -> str:
                 border-left: none;
                 border-right: none;
                 border-top: none;
+                border-bottom: none;
                 outline: none;
                 min-height: 40px;
             }}
             QTableView::item:selected {{
-                background: transparent;
-                selection-background-color: transparent;
-                color: {text};
+                background: {sel_bg};
+                selection-background-color: {sel_bg};
                 outline: none;
             }}
             QTableView::item:focus {{
-                background: transparent;
+                background: {sel_bg};
                 outline: none;
             }}
             QTableView:focus {{
@@ -84,8 +91,9 @@ def build_table_view_stylesheet() -> str:
                 color: {header_text};
                 padding: {item_pad};
                 border-left: none;
-                border-right: none;
+                border-right: 1px solid {header_vdiv};
                 border-top: none;
+                border-bottom: 1px solid {header_bottom};
                 font-size: 14px;
                 font-weight: bold;
                 text-align: left;
@@ -120,12 +128,26 @@ def build_table_view_stylesheet() -> str:
     )
 
 
+def _ensure_theme_delegate(table: QTableView) -> None:
+    """已创建的表格在主题切换时也挂载主题感知委托。"""
+    if getattr(table, "_theme_table_delegate", None) is None:
+        table._theme_table_delegate = ThemeAwareTableDelegate(table)
+        table.setItemDelegate(table._theme_table_delegate)
+        checkbox_delegate = getattr(table, "_checkbox_column_delegate", None)
+        if checkbox_delegate is None and hasattr(table, "table_core"):
+            checkbox_delegate = getattr(table.table_core, "_checkbox_column_delegate", None)
+        if checkbox_delegate is not None:
+            table.setItemDelegateForColumn(0, checkbox_delegate)
+
+
 def apply_table_view_chrome(table: QTableView) -> None:
     """统一表格 chrome：Fusion 样式避免 Windows 原生列网格，QSS 去除列竖线。
 
     Fusion ``setStyle`` 仅在首次配置时调用。对已挂载 CustomScrollBar / ItemDelegate
     的 QTableView 重复 ``setStyle`` 会在 Windows 上触发 0xC0000005 崩溃。
     """
+    from utils.theme_palette import text_primary
+
     configured = bool(table.property(_TABLE_CHROME_CONFIGURED_PROP))
     if not configured:
         fusion = QStyleFactory.create("Fusion")
@@ -137,15 +159,85 @@ def apply_table_view_chrome(table: QTableView) -> None:
         header = table.horizontalHeader()
         header.setHighlightSections(False)
         table.setProperty(_TABLE_CHROME_CONFIGURED_PROP, True)
-    # #region agent log
+    qss = build_table_view_stylesheet()
+    table.setStyleSheet(qss)
     try:
-        import json, time
-        with open("debug-b36b03.log", "a", encoding="utf-8") as _f:
-            _f.write(json.dumps({"sessionId": "b36b03", "timestamp": int(time.time() * 1000), "location": "table_core_abstract.py:apply_table_view_chrome", "message": "apply_table_view_chrome", "data": {"configured_before": configured, "style_name": table.style().objectName()}, "hypothesisId": "A", "runId": "post-fix"}) + "\n")
+        style = table.style()
+        if style is not None:
+            style.unpolish(table)
+            style.polish(table)
     except Exception:
         pass
-    # #endregion
-    table.setStyleSheet(build_table_view_stylesheet())
+    fg = QColor(text_primary())
+    palette = table.palette()
+    palette.setColor(QPalette.ColorRole.Text, fg)
+    palette.setColor(QPalette.ColorRole.WindowText, fg)
+    palette.setColor(QPalette.ColorRole.ButtonText, fg)
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(0, 0, 0, 0))
+    table.setPalette(palette)
+    vp = table.viewport()
+    if vp is not None:
+        vp.setPalette(palette)
+        vp.update()
+    header = table.horizontalHeader()
+    if header is not None:
+        header.setPalette(palette)
+        header.update()
+    _ensure_theme_delegate(table)
+    table.update()
+
+
+def _iter_themed_table_views(root: QWidget):
+    """Yield main data tables under *root* (skip fixed action-column clones)."""
+    from components.table.fixed_action_column_container import FixedActionColumnContainer
+
+    seen: set[int] = set()
+
+    for container in root.findChildren(FixedActionColumnContainer):
+        main = getattr(container, "_main_table", None)
+        if main is None:
+            continue
+        tid = id(main)
+        if tid in seen:
+            continue
+        seen.add(tid)
+        yield main
+
+    for table in root.findChildren(QTableView):
+        tid = id(table)
+        if tid in seen:
+            continue
+        parent = table.parentWidget()
+        if isinstance(parent, FixedActionColumnContainer):
+            if table is getattr(parent, "_action_table", None):
+                continue
+        if not hasattr(table, "table_core"):
+            continue
+        seen.add(tid)
+        yield table
+
+
+def refresh_table_views_under(root: QWidget | None) -> int:
+    """刷新 root 下所有测点/事件/服务列表（每个主表仅一次）。"""
+    if root is None:
+        return 0
+
+    seen: set[int] = set()
+    count = 0
+    for table in _iter_themed_table_views(root):
+        try:
+            tid = id(table)
+            if tid in seen:
+                continue
+            table_core = getattr(table, "table_core", None)
+            if table_core is None or not hasattr(table_core, "apply_table_theme"):
+                continue
+            seen.add(tid)
+            table_core.apply_table_theme()
+            count += 1
+        except RuntimeError:
+            continue
+    return count
 
 
 class TableCoreAbstract:
@@ -157,25 +249,29 @@ class TableCoreAbstract:
     def apply_table_theme(self) -> None:
         if not self.table:
             return
-        # #region agent log
+        if getattr(self.table, "_applying_table_theme", False):
+            return
+        self.table._applying_table_theme = True
         try:
-            import json, time
-            with open("debug-b36b03.log", "a", encoding="utf-8") as _f:
-                _f.write(json.dumps({"sessionId": "b36b03", "timestamp": int(time.time() * 1000), "location": "table_core_abstract.py:apply_table_theme", "message": "apply_table_theme_start", "data": {"table": type(self.table).__name__}, "hypothesisId": "A", "runId": "post-fix"}) + "\n")
-        except Exception:
-            pass
-        # #endregion
-        apply_table_view_chrome(self.table)
-        model = getattr(self.table, "points_model", None)
-        if model is not None and hasattr(model, "apply_theme"):
-            model.apply_theme()
-        sort_ui = getattr(self.table, "sort_ui", None)
-        if sort_ui is not None and hasattr(sort_ui, "sync_header_icons_with_sort_state"):
-            sort_ui.sync_header_icons_with_sort_state()
-        try:
-            self.table.viewport().update()
-        except Exception:
-            pass
+            apply_table_view_chrome(self.table)
+            model = getattr(self.table, "points_model", None)
+            if model is not None and hasattr(model, "apply_theme"):
+                model.apply_theme()
+            sort_ui = getattr(self.table, "sort_ui", None)
+            if sort_ui is not None and hasattr(sort_ui, "sync_header_icons_with_sort_state"):
+                sort_ui.sync_header_icons_with_sort_state()
+            container = getattr(self.table, "_action_column_container", None)
+            if container is not None and hasattr(container, "apply_theme"):
+                try:
+                    container.apply_theme()
+                except Exception:
+                    pass
+            try:
+                self.table.viewport().update()
+            except Exception:
+                pass
+        finally:
+            self.table._applying_table_theme = False
 
     def init_table(self, columns_count=7):
         """初始化表格设置"""
@@ -184,6 +280,9 @@ class TableCoreAbstract:
         
         apply_table_view_chrome(self.table)
 
+        self._theme_table_delegate = ThemeAwareTableDelegate(self.table)
+        self.table._theme_table_delegate = self._theme_table_delegate
+        self.table.setItemDelegate(self._theme_table_delegate)
         self._checkbox_column_delegate = CheckboxColumnDelegate(self.table)
         self.table.setItemDelegateForColumn(0, self._checkbox_column_delegate)
 
@@ -226,22 +325,9 @@ class TableCoreAbstract:
 
     def format_timestamp(self, timestamp):
         """将时间戳转换为年月日时分秒格式，一行显示"""
-        if not timestamp:
-            return ''
-        
-        try:
-            if isinstance(timestamp, str):
-                ts = float(timestamp.strip())
-            else:
-                ts = float(timestamp)
-            # 处理毫秒时间戳
-            if ts > 10**12:
-                ts = ts / 1000.0
-            
-            dt = datetime.fromtimestamp(ts)
-            return dt.strftime('%m-%d %H:%M:%S')
-        except Exception:
-            return ''
+        from components.common.data_formatter import format_timestamp
+
+        return format_timestamp(timestamp)
     
     def set_column_widths(self, value_col_index, publish_col_index):
         """设置值列和发布值列的宽度约束"""
@@ -250,8 +336,8 @@ class TableCoreAbstract:
         
         header = self.table.horizontalHeader()
         
-        # 设置最小宽度约束，确保编辑态内容可见
-        header.setMinimumSectionSize(60)
+        # 全局下限放宽：复选框/序号需紧凑；内容列靠下方 resizeSection 保底
+        header.setMinimumSectionSize(28)
         
         # 值列：编辑态含「类型下拉 + 参数框」，需要足够宽度
         header.resizeSection(value_col_index, max(
@@ -290,14 +376,20 @@ class TableCoreAbstract:
         for row in range(self.table.rowCount()):
             self.table.setRowHeight(row, height)
     
-    def set_action_column_width(self, width=170):
+    def set_action_column_width(self, width=None):
         """设置操作列固定宽度"""
         if not self.table:
             return
-        
+        if width is None:
+            from components.table.fixed_action_column_container import ACTION_COLUMN_WIDTH_PX
+
+            width = ACTION_COLUMN_WIDTH_PX
+
         action_col_index = self.table.columnCount() - 1
-        self.table.horizontalHeader().setSectionResizeMode(action_col_index, self.table.horizontalHeader().ResizeMode.Fixed)
-        self.table.horizontalHeader().resizeSection(action_col_index, width)
+        target = self.table._get_action_table() if hasattr(self.table, '_get_action_table') else self.table
+        header = target.horizontalHeader()
+        header.setSectionResizeMode(action_col_index, header.ResizeMode.Fixed)
+        header.resizeSection(action_col_index, width)
     
     def cleanup(self):
         """清理资源"""

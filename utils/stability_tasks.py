@@ -33,6 +33,7 @@ class FileCardLoadTask(AsyncTask):
         from utils.async_task import DictWrapper
         from utils.file_handler import global_file_handler
         from utils.sync_config_helper import ensure_sync_config
+        from utils.tab_device_service import TabDeviceService
 
         payload: dict[str, Any] = {
             "request_id": self.request_id,
@@ -43,6 +44,9 @@ class FileCardLoadTask(AsyncTask):
             "error": None,
         }
         try:
+            ctx = TabDeviceService.resolve_context(self.file_path)
+            if ctx:
+                TabDeviceService.ensure_tab_ready(ctx[0])
             file_data = global_file_handler.read_file(self.file_path)
             points_data = file_data.get("points", []) if file_data else []
             points_data, has_changes, changed_count = ensure_sync_config(points_data)
@@ -112,7 +116,11 @@ class FileViewLoadTask(AsyncTask):
             ext = _os.path.splitext(self.file_name)[1].lower()
             if ext == ".db":
                 from utils.sync_config_helper import ensure_sync_config
+                from utils.tab_device_service import TabDeviceService
 
+                ctx = TabDeviceService.resolve_context(self.file_path)
+                if ctx:
+                    TabDeviceService.ensure_tab_ready(ctx[0])
                 file_data = global_file_handler.read_file(self.file_path)
                 points_data = file_data.get("points", []) if file_data else []
                 points_data, has_changes, changed_count = ensure_sync_config(points_data)

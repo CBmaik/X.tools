@@ -1,5 +1,6 @@
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QLabel
+from utils.file_card_styles import FILE_CARD_HEIGHT_PX
 from utils.logger import global_logger
 import os
 import time
@@ -10,7 +11,9 @@ class DragDropHandler(QObject):
 
     order_changed = pyqtSignal(list)  # 排序变化信号
 
-    def __init__(self, scroll_content, item_height=100, item_spacing=8, parent=None):
+    def __init__(
+        self, scroll_content, item_height=FILE_CARD_HEIGHT_PX, item_spacing=8, parent=None
+    ):
         super().__init__(parent)
         self.scroll_content = scroll_content
         self.item_height = item_height

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 from utils.logger import global_logger
-from utils.publish_scope import PublishScope
+from utils.publish_scope import PublishScope, normalize_publish_data_type
 from utils.runtime_tuning import publish_tab_db_only_enabled
 from utils.async_utils import run_async
 
@@ -20,18 +20,27 @@ def _global_read_enabled() -> bool:
     return not publish_tab_db_only_enabled()
 
 
+def _allow_global_fallback(data_type: str | None) -> bool:
+    """全局 mqtt_messages.db 无 data_type 隔离，仅测点可回退。
+
+    事件/服务若回退会误读测点发布值，导致事件表「发布值」显示测点数据。
+    """
+    return normalize_publish_data_type(data_type) == "point"
+
+
 def has_point_latest_data(scope: PublishScope) -> bool:
     if scope is None:
         return False
+    data_type = getattr(scope, "data_type", "point") or "point"
     try:
         store = scope.publish_store()
         for fn in scope.file_name_candidates():
-            if store.has_point_latest_data(fn):
+            if store.has_point_latest_data(fn, data_type=data_type):
                 return True
     except Exception as e:
         global_logger.debug(f"[PublishRead] tab has_point_latest 失败: {e}")
 
-    if not _global_read_enabled():
+    if not _global_read_enabled() or not _allow_global_fallback(data_type):
         return False
 
     try:
@@ -53,11 +62,12 @@ def get_point_latest_batch(scope: PublishScope, keys: list) -> dict:
     if scope is None or not keys:
         return {}
 
+    data_type = getattr(scope, "data_type", "point") or "point"
     merged = {}
     try:
         store = scope.publish_store()
         for fn in scope.file_name_candidates():
-            part = store.get_point_latest_batch(fn, keys)
+            part = store.get_point_latest_batch(fn, keys, data_type=data_type)
             if part:
                 for k, v in part.items():
                     if k not in merged or (
@@ -79,7 +89,7 @@ def get_point_latest_batch(scope: PublishScope, keys: list) -> dict:
         global_logger.warning(f"[PublishRead] tab batch 读取失败，回退 global: {e}")
         merged = {}
 
-    if not _global_read_enabled():
+    if not _global_read_enabled() or not _allow_global_fallback(data_type):
         return merged
 
     try:
@@ -100,21 +110,45 @@ def get_point_latest_batch_async(scope: PublishScope, keys: list, callback: Opti
     run_async(get_point_latest_batch, scope, keys, callback=callback)
 
 
+def get_online_status_latest_for_tab(tab_title: str) -> dict:
+    """一次读取 Tab 下全部设备 @online_status 最新快照。"""
+    tab = str(tab_title or "").strip()
+    if not tab:
+        return {}
+    try:
+        from utils.tab_publish_store import TabPublishStore
+
+        return TabPublishStore.for_tab(tab).get_online_status_latest_for_tab() or {}
+    except Exception as e:
+        global_logger.warning(f"[PublishRead] online_status 批量读取失败: {e}")
+        return {}
+
+
+def get_online_status_latest_for_tab_async(
+    tab_title: str, callback: Optional[Callable] = None
+) -> None:
+    """异步读取 Tab 级 @online_status 最新快照。"""
+    run_async(get_online_status_latest_for_tab, tab_title, callback=callback)
+
+
 def get_point_latest_for_file(scope: PublishScope, limit: int = 10000) -> list:
     if scope is None:
         return []
 
+    data_type = getattr(scope, "data_type", "point") or "point"
     rows = []
     try:
         store = scope.publish_store()
         for fn in scope.file_name_candidates():
-            rows = store.get_point_latest_for_file(fn, limit=limit)
+            rows = store.get_point_latest_for_file(
+                fn, limit=limit, data_type=data_type
+            )
             if rows:
                 return rows
     except Exception as e:
         global_logger.debug(f"[PublishRead] tab 全文件读失败: {e}")
 
-    if not _global_read_enabled():
+    if not _global_read_enabled() or not _allow_global_fallback(data_type):
         return rows
 
     try:
@@ -143,18 +177,24 @@ def query_point_history_series(
     if scope is None or not point_key:
         return None
 
+    data_type = getattr(scope, "data_type", "point") or "point"
     try:
         store = scope.publish_store()
         for fn in scope.file_name_candidates():
             rows = store.query_point_history_series(
-                fn, point_key, search_text, start_time, end_time
+                fn,
+                point_key,
+                search_text,
+                start_time,
+                end_time,
+                data_type=data_type,
             )
             if rows is not None:
                 return rows
     except Exception as e:
         global_logger.debug(f"[PublishRead] tab 历史查询失败: {e}")
 
-    if not _global_read_enabled():
+    if not _global_read_enabled() or not _allow_global_fallback(data_type):
         return None
 
     try:
@@ -200,13 +240,14 @@ def collect_point_history_series(
     if scope is None or not point_key:
         return []
 
+    data_type = getattr(scope, "data_type", "point") or "point"
     rows = query_point_history_series(
         scope, point_key, search_text, start_time, end_time
     )
     if rows is not None:
         return rows
 
-    if not _global_read_enabled():
+    if not _global_read_enabled() or not _allow_global_fallback(data_type):
         return []
 
     try:

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-from PyQt6.QtGui import QTextCursor
 from PyQt6.QtCore import QTimer
 from utils.logger import global_logger
-import json
-import time
 
 
 class UpdateFlowMixin:
@@ -380,44 +377,11 @@ class UpdateFlowMixin:
                 self._maybe_schedule_log_backlog(page_data)
                 return True
 
-            # 回退：worker 不可用时走原主线程 filter+set_items 路径
-            inc_merge = self._try_incremental_filter_merge(
-                page_data,
-                logs_full,
-                prev_raw_snapshot,
-                truncated,
-                filter_type,
-                search_keyword,
-                dev_key_filter,
-                current_version,
-                full_len,
-            )
-            if inc_merge is not None:
-                filtered_logs, filtered_char_total = inc_merge
-            else:
-                filtered_logs, filtered_char_total = self._filter_logs_and_message_char_total(
-                    logs_to_display, filter_type, search_keyword, dev_key_filter
-                )
-                self._seed_log_filter_cache(
-                    page_data,
-                    full_len,
-                    current_version,
-                    filter_type,
-                    search_keyword,
-                    dev_key_filter,
-                    filtered_logs,
-                    filtered_char_total,
-                )
+            # worker 不可用时跳过主线程全量 filter，等待下次刷新
+            from utils.logger import global_logger
 
-            page_data['_vlog_filtered_char_total'] = filtered_char_total
-
-            self._update_log_display_virtual(
-                page_data,
-                filtered_logs,
-                log_container,
-                search_keyword,
-                current_version,
-                saved_scroll_position=saved_scroll_position,
+            global_logger.warning(
+                "VirtualLogList worker unavailable; skipping sync log filter refresh"
             )
             self._finalize_successful_log_refresh(page_data)
             self._maybe_schedule_log_backlog(page_data)

@@ -61,7 +61,11 @@ class InvertedIndexManager:
             'last_build_key_count': 0
         }
 
-    def build_index(self, messages: List[Dict[str, Any]]) -> int:
+    def build_index(
+        self,
+        messages: List[Dict[str, Any]],
+        data_type: Optional[str] = None,
+    ) -> int:
         """全量构建倒排索引（后台线程调用）
 
         时间复杂度：O(N × M × K)
@@ -69,6 +73,8 @@ class InvertedIndexManager:
 
         Args:
             messages: 数据库返回的消息列表
+            data_type: 'point' 只扫 points；'event' 只扫 event.outParams；
+                其它/None 两者都扫（与 MessageParser 一致）
 
         Returns:
             int: 构建的索引条目数
@@ -85,7 +91,7 @@ class InvertedIndexManager:
 
             # 复用MessageParser提取所有keys（不指定目标keys，提取全部）
             for msg in messages:
-                self._extract_all_keys_from_message(msg, new_index)
+                self._extract_all_keys_from_message(msg, new_index, data_type=data_type)
 
             # 替换旧索引
             old_count = len(self._key_index)
@@ -109,7 +115,8 @@ class InvertedIndexManager:
             debug_log(
                 f"[InvertedIndexManager] ✅ 索引构建完成: "
                 f"v{self._version}, {len(self._key_index)}个key "
-                f"(上次{old_count}个), 耗时{build_time_ms:.1f}ms"
+                f"(上次{old_count}个), data_type={data_type or 'all'}, "
+                f"耗时{build_time_ms:.1f}ms"
             )
 
             return len(self._key_index)
@@ -243,36 +250,103 @@ class InvertedIndexManager:
     def _extract_all_keys_from_message(
         self,
         msg: Dict[str, Any],
-        index: Dict[str, Tuple[str, float, int, float]]
+        index: Dict[str, Tuple[str, float, int, float]],
+        data_type: Optional[str] = None,
     ):
         """从单条消息中提取所有keys并更新索引（内部方法）
 
         与MessageParser.parse_messages_for_keys不同：
         - 此方法不指定目标keys，提取消息中的**所有**keys
         - 用于全量构建索引
+        - data_type 与 MessageParser 一致：point 只扫 points，event 只扫 outParams，
+          service 只扫 inParams
 
         Args:
             msg: 单条消息字典
             index: 要更新的索引字典（会被修改）
+            data_type: 发布数据类型过滤
         """
         try:
             message_data = msg.get('message', {})
+            now = self._ts_cache.get_now()
+            dtype = str(data_type or "").strip().lower()
+            if dtype == "service":
+                self._extract_service_inparams_from_message(message_data, index, now)
+                return
+
             if 'data' not in message_data or 'devs' not in message_data['data']:
                 return
 
-            # ✅ v5.1优化：只调用一次time.time()，避免在循环内重复调用
-            # ✅ v6.0修复：使用缓存的时间戳
-            now = self._ts_cache.get_now()
+            parse_points = dtype != "event"
+            parse_events = dtype == "event" or dtype not in ("point", "event")
 
             for dev in message_data['data']['devs']:
-                self._extract_points_from_dev(dev, index, now)  # ✅ 传入now参数
-                self._extract_events_from_dev(dev, index, now)  # ✅ 传入now参数
+                if parse_points:
+                    self._extract_points_from_dev(dev, index, now)
+                if parse_events:
+                    self._extract_events_from_dev(dev, index, now)
 
         except Exception as e:
             debug_log(
                 f"[InvertedIndexManager] 消息解析异常: "
                 f"type={type(e).__name__}, error={str(e)[:200]}"
             )
+
+    def _extract_service_inparams_from_message(
+        self,
+        message_data: Dict[str, Any],
+        index: Dict[str, Tuple[str, float, int, float]],
+        now: float,
+    ):
+        """从 gateway/devs 的 inParams+outParams 提取服务复合 key。"""
+        from utils.service_publish_keys import make_service_publish_key
+
+        if not isinstance(message_data, dict):
+            return
+        data = message_data.get("data")
+        if not isinstance(data, dict):
+            return
+        service_id = str(data.get("service", "") or "").strip()
+        if not service_id:
+            return
+        try:
+            root_ts = int(message_data.get("ts") or 0)
+        except (TypeError, ValueError):
+            root_ts = 0
+
+        def _consume(params):
+            if not isinstance(params, list):
+                return
+            for param in params:
+                if not isinstance(param, dict):
+                    continue
+                pk = str(param.get("key", "") or "").strip()
+                if not pk:
+                    continue
+                key = make_service_publish_key(service_id, pk)
+                if not key:
+                    continue
+                current_val = "" if param.get("val") is None else str(param.get("val"))
+                current_ts = root_ts
+                if key not in index:
+                    index[key] = (current_val, current_ts, 1, now)
+                else:
+                    existing_val, existing_ts, conf_count, _ = index[key]
+                    if current_ts >= existing_ts:
+                        index[key] = (current_val, current_ts, conf_count + 1, now)
+                    else:
+                        index[key] = (existing_val, existing_ts, conf_count + 1, now)
+
+        gateway = data.get("gateway")
+        if isinstance(gateway, dict):
+            _consume(gateway.get("inParams"))
+            _consume(gateway.get("outParams"))
+        devs = data.get("devs")
+        if isinstance(devs, list):
+            for dev in devs:
+                if isinstance(dev, dict):
+                    _consume(dev.get("inParams"))
+                    _consume(dev.get("outParams"))
 
     def _extract_points_from_dev(
         self,

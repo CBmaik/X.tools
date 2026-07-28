@@ -221,9 +221,9 @@ def get_edit_table_lineedit_qss() -> str:
 
 def get_edit_table_combobox_qss() -> str:
     from utils.theme_styles import edit_combobox_stylesheet
-    from utils.path_manager import global_path_manager
+    from utils.surface_styles import combo_down_arrow_path
 
-    return edit_combobox_stylesheet(global_path_manager.get_icon_path("down_arrow.svg"))
+    return edit_combobox_stylesheet(combo_down_arrow_path())
 
 
 # 向后兼容：模块导入时快照（主题切换后请使用 getter）

@@ -1,5 +1,7 @@
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication
+
+from components.common_menu import CommonMenu
 
 class TableEventHandler:
     """表格事件处理器，负责处理表格的各种事件"""
@@ -46,7 +48,12 @@ class TableEventHandler:
         row: 行索引
         column: 列索引
         """
-        # 处理发布值列的点击事件（超链接跳转）
+        # setup_events 早于 PointsTableEvents 创建，点击时再委托
+        events = getattr(self.table, "events", None)
+        handler = getattr(events, "on_cell_clicked", None) if events is not None else None
+        if callable(handler):
+            handler(row, column)
+            return
         self._handle_publish_value_click(row, column)
     
     def on_cell_double_clicked(self, row, column):
@@ -107,12 +114,14 @@ class TableEventHandler:
         row, column = idx.row(), idx.column()
         if not self._is_point_name_or_id_column(column) or not self._is_data_row_for_context(row):
             return
-        menu = QMenu(self.table)
-        copy_action = menu.addAction('复制单元格')
-        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
-        if chosen is copy_action:
-            self._copy_point_name_or_id_cell(row, column, show_tip=False)
-    
+        menu = CommonMenu(self.table)
+        menu.add_option(
+            "复制单元格",
+            lambda: self._copy_point_name_or_id_cell(row, column, show_tip=False),
+        )
+        menu.show_at(self.table.viewport().mapToGlobal(pos))
+
+
     def on_cell_changed(self, row, column):
         """单元格编辑完成事件处理
         
@@ -130,11 +139,11 @@ class TableEventHandler:
         row: 行索引
         column: 列索引
         """
-        # 确定发布值列的索引：事件数据为第7列，测点数据为第5列
+        # 确定发布值列的索引：事件=7，服务=10，测点=5
         publish_col_index = (
             7
             if getattr(self.table, 'is_event_data', False)
-            else (6 if getattr(self.table, 'is_service_data', False) else 5)
+            else (10 if getattr(self.table, 'is_service_data', False) else 5)
         )
         
         # 检查是否点击了发布值列
@@ -153,9 +162,15 @@ class TableEventHandler:
                     if self.table.is_event_data:
                         key = point_data.get('outParams', [{}])[0].get('key', '') if point_data.get('outParams') else ''
                         point_name = point_data.get('code', '')
+                        history_dtype = "event"
+                    elif getattr(self.table, 'is_service_data', False):
+                        key = point_data.get('key', '')
+                        point_name = point_data.get('_name', '') or point_data.get('code', '')
+                        history_dtype = "service"
                     else:
                         key = point_data.get('key', '')
                         point_name = point_data.get('_name', '')
+                        history_dtype = "point"
 
                     show_history = getattr(self.table.parent, 'show_point_history', None)
                     if show_history is not None:
@@ -163,5 +178,6 @@ class TableEventHandler:
                             getattr(self.table, 'file_name', ''),
                             self.table.points_data,
                             key,
-                            point_name
+                            point_name,
+                            data_type=history_dtype,
                         )

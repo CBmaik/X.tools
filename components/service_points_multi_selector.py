@@ -2,6 +2,7 @@
 
 from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtGui import QMouseEvent
+from components.common.inline_search_field import setup_inline_search_field
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -117,18 +118,22 @@ def _search_style() -> str:
         color: {text_primary()};
         border: none;
         border-radius: 6px;
-        padding: 6px 10px;
+        text-align: left;
+        padding: 6px 28px 6px 34px;
         min-height: 30px;
         font-size: 13px;
         font-family: {_FF};
         selection-background-color: rgba(0,122,204,.55);
         selection-color: #fff;
     }}
+    QLineEdit::placeholder {{
+        text-align: left;
+    }}
     """
 
 
 def _list_style() -> str:
-    from utils.theme_palette import is_app_dark, text_primary
+    from utils.theme_palette import text_primary
 
     hover = edit_popup_item_hover_bg()
     selected = edit_popup_item_selected_bg()
@@ -148,55 +153,6 @@ def _list_style() -> str:
 """
 
 
-def _list_vscroll_style() -> str:
-    from utils.theme_palette import is_app_dark
-
-    track = "rgba(22, 24, 28, 0.92)" if is_app_dark() else "rgba(240, 240, 240, 0.92)"
-    page = "rgba(255, 255, 255, 0.035)" if is_app_dark() else "rgba(0, 0, 0, 0.04)"
-    handle_a = "rgba(58, 62, 70, 0.98)" if is_app_dark() else "rgba(180, 180, 180, 0.98)"
-    handle_b = "rgba(105, 112, 126, 0.98)" if is_app_dark() else "rgba(210, 210, 210, 0.98)"
-    return f"""
-    QScrollBar#servicePointsMultiListVScroll:vertical {{
-        background: {track};
-        width: 9px;
-        margin: 0 1px 0 0;
-        border: none;
-        border-radius: 5px;
-    }}
-    QScrollBar#servicePointsMultiListVScroll::sub-page:vertical,
-    QScrollBar#servicePointsMultiListVScroll::add-page:vertical {{
-        background: {page};
-        border-radius: 4px;
-    }}
-    QScrollBar#servicePointsMultiListVScroll::groove:vertical {{
-        background: transparent;
-        border: none;
-        border-radius: 4px;
-        width: 9px;
-    }}
-    QScrollBar#servicePointsMultiListVScroll::handle:vertical {{
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-            stop:0 {handle_a},
-            stop:0.42 {handle_b},
-            stop:0.58 {handle_b},
-            stop:1 {handle_a});
-        border: 1px solid rgba(0, 0, 0, 0.15);
-        min-height: 28px;
-        margin: 2px 1px 2px 1px;
-        border-radius: 4px;
-    }}
-    QScrollBar#servicePointsMultiListVScroll::add-line:vertical,
-    QScrollBar#servicePointsMultiListVScroll::sub-line:vertical,
-    QScrollBar#servicePointsMultiListVScroll::up-arrow:vertical,
-    QScrollBar#servicePointsMultiListVScroll::down-arrow:vertical {{
-        height: 0px;
-        width: 0px;
-        border: none;
-        background: transparent;
-    }}
-"""
-
-
 def _dedupe(seq):
     seen, out = set(), []
     for x in seq or []:
@@ -208,7 +164,7 @@ def _dedupe(seq):
 
 
 class ServicePointsMultiSelector(QWidget):
-    """只读摘要 + 下拉：左键打开弹层；支持搜索与多选。"""
+    """只读摘要 + 下拉：左键打开弹层；默认多选，可切换单选。"""
 
     def apply_detail_dialog_shell_style(self, style: str) -> None:
         self._shell_style_override = style or None
@@ -234,11 +190,17 @@ class ServicePointsMultiSelector(QWidget):
         *,
         chevron_tooltip=None,
         search_placeholder=None,
+        single_select: bool = False,
     ):
         super().__init__(parent)
         self._shell_style_override = None
-        self._chevron_tooltip = chevron_tooltip or "选择测点（可多选）"
-        self._search_placeholder = search_placeholder or "搜索标识符（可多选）"
+        self._single_select = bool(single_select)
+        if self._single_select:
+            self._chevron_tooltip = chevron_tooltip or "选择测点标识符"
+            self._search_placeholder = search_placeholder or "搜索标识符"
+        else:
+            self._chevron_tooltip = chevron_tooltip or "选择测点（可多选）"
+            self._search_placeholder = search_placeholder or "搜索标识符（可多选）"
         self._options, self._storage_order = [], []
         cur = Qt.CursorShape.PointingHandCursor
 
@@ -317,13 +279,23 @@ class ServicePointsMultiSelector(QWidget):
         self._update_display()
 
     def set_value(self, raw):
-        self._storage_order = _dedupe(parse_service_input_keys(raw))
+        if self._single_select:
+            key = str(raw or "").strip()
+            self._storage_order = [key] if key else []
+        else:
+            self._storage_order = _dedupe(parse_service_input_keys(raw))
         self._update_display()
 
     def get_value(self):
+        if self._single_select:
+            return self._storage_order[0] if self._storage_order else ""
         return join_service_input_keys(_dedupe(self._storage_order))
 
     def _update_display(self):
+        if self._single_select:
+            self._line.setText(self._storage_order[0] if self._storage_order else "")
+            self._line.setPlaceholderText("请选择标识符")
+            return
         self._line.setText(
             format_service_input_keys_for_table(join_service_input_keys(self._storage_order))
         )
@@ -340,33 +312,59 @@ class ServicePointsMultiSelector(QWidget):
         root.setSpacing(6)
 
         search = QLineEdit(panel)
-        search.setPlaceholderText(self._search_placeholder)
-        search.setClearButtonEnabled(True)
         search.setStyleSheet(_search_style())
+        setup_inline_search_field(
+            search,
+            placeholder=self._search_placeholder,
+            height=None,
+            min_width=None,
+            apply_style=False,
+            add_icon=True,
+            clear=True,
+        )
 
         lw = QListWidget(panel)
         lw.setObjectName("servicePointsMultiList")
-        lw.verticalScrollBar().setObjectName("servicePointsMultiListVScroll")
-        lw.setStyleSheet(_list_style() + _list_vscroll_style())
+        lw.setStyleSheet(_list_style())
         lw.setMinimumWidth(max(280, self._shell.width() + 24))
         lw.setMaximumHeight(220)
         lw.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        lw.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         lw.setUniformItemSizes(True)
+        from components.scrollbar_helper import install_custom_scrollbars
 
-        sel = set(self._storage_order)
-        lw.blockSignals(True)
-        for k in self._options:
-            it = QListWidgetItem(k)
-            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            it.setCheckState(Qt.CheckState.Checked if k in sel else Qt.CheckState.Unchecked)
-            lw.addItem(it)
-        lw.blockSignals(False)
+        install_custom_scrollbars(lw)
+
+        if self._single_select:
+            lw.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            current = self._storage_order[0] if self._storage_order else ""
+            lw.blockSignals(True)
+            for k in self._options:
+                it = QListWidgetItem(k)
+                it.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+                lw.addItem(it)
+                if k == current:
+                    it.setSelected(True)
+                    lw.setCurrentItem(it)
+            lw.blockSignals(False)
+        else:
+            lw.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            sel = set(self._storage_order)
+            lw.blockSignals(True)
+            for k in self._options:
+                it = QListWidgetItem(k)
+                it.setFlags(
+                    it.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                )
+                it.setCheckState(
+                    Qt.CheckState.Checked if k in sel else Qt.CheckState.Unchecked
+                )
+                lw.addItem(it)
+            lw.blockSignals(False)
 
         root.addWidget(search)
         root.addWidget(lw, 1)
 
-        def apply():
+        def apply_multi():
             vis, hid = [], []
             for i in range(lw.count()):
                 it = lw.item(i)
@@ -385,6 +383,14 @@ class ServicePointsMultiSelector(QWidget):
             self._storage_order = _dedupe(chk + [x for x in orphans if x not in chk])
             self._update_display()
 
+        def pick_single(item):
+            if item is None or item.isHidden():
+                return
+            key = (item.text() or "").strip()
+            self._storage_order = [key] if key else []
+            self._update_display()
+            menu.close()
+
         def refilter(t=""):
             q = (t or "").strip().lower()
             for i in range(lw.count()):
@@ -394,11 +400,15 @@ class ServicePointsMultiSelector(QWidget):
 
         search.textChanged.connect(refilter)
         refilter(search.text())
-        lw.itemChanged.connect(lambda *_: apply())
+        if self._single_select:
+            lw.itemClicked.connect(pick_single)
+        else:
+            lw.itemChanged.connect(lambda *_: apply_multi())
 
         act = QWidgetAction(menu)
         act.setDefaultWidget(panel)
         menu.addAction(act)
         search.setFocus()
         menu.exec(self._shell.mapToGlobal(QPoint(0, self._shell.height())))
-        apply()
+        if not self._single_select:
+            apply_multi()

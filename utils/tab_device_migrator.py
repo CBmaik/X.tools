@@ -223,6 +223,59 @@ def maybe_migrate_tab(tab_title: str) -> MigrationReport | None:
     return migrate_tab(tab_title)
 
 
+_SCHEDULED_MIGRATE: set[str] = set()
+_SCHEDULED_MIGRATE_LOCK = threading.Lock()
+
+
+def schedule_tab_migrate(tab_title: str, *, reload_files: bool = True) -> None:
+    """将 maybe_migrate_tab 下沉到后台；GUI 热路径勿同步调用迁移。"""
+    tab_title = str(tab_title or "").strip()
+    if not tab_title:
+        return
+    with _SCHEDULED_MIGRATE_LOCK:
+        if tab_title in _SCHEDULED_MIGRATE:
+            return
+        _SCHEDULED_MIGRATE.add(tab_title)
+
+    def _work():
+        try:
+            from utils.tab_device_service import TabDeviceService
+
+            TabDeviceService.remove_bogus_publish_device_records(tab_title)
+            return maybe_migrate_tab(tab_title)
+        finally:
+            with _SCHEDULED_MIGRATE_LOCK:
+                _SCHEDULED_MIGRATE.discard(tab_title)
+
+    def _on_done(result) -> None:
+        report = None
+        if isinstance(result, dict) and result.get("success"):
+            report = result.get("data")
+        if report is None:
+            return
+        migrated = int(getattr(report, "migrated_count", 0) or 0)
+        if migrated <= 0 or not reload_files:
+            return
+        try:
+            from utils.observability import get_registered_main_window
+            from utils.qt_main_thread import defer_on_main_thread
+
+            def _reload() -> None:
+                mw = get_registered_main_window()
+                lcm = getattr(mw, "left_container_manager", None) if mw else None
+                flm = getattr(lcm, "file_list_manager", None) if lcm else None
+                if flm is not None and hasattr(flm, "update_files"):
+                    flm.update_files(tab_title)
+
+            defer_on_main_thread(_reload)
+        except Exception as e:
+            global_logger.debug(f"schedule_tab_migrate 完成后刷新列表失败: {e}")
+
+    from utils.async_utils import run_async
+
+    run_async(_work, callback=_on_done)
+
+
 def migrate_all_tabs() -> list[MigrationReport]:
     """迁移所有 Tab 的 legacy 设备文件。"""
     from utils.device_storage_bootstrap import _collect_tab_titles

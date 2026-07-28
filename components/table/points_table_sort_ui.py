@@ -1,35 +1,33 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor
-from components.table.sort_state_manager import SortStateManager
+from components.table.sort_indicator_header_view import ensure_sort_indicator_header
 
 
 class PointsTableSortUI:
-    """排序 UI：在可排序列表头文字右侧显示排序示意/状态图标。"""
+    """排序 UI：可排序列表头文字保持纯净，排序状态由 SortIndicatorHeaderView 绘制。"""
 
-    # 后缀在文字后（右侧）：↑↓ 可排序；↑ / ↓ 当前升/降序（统一为箭头，与旧版三角/⇅ 剥离兼容）
-    SORT_ICON_HINT = " ↑↓"
-    SORT_ICON_ASC = " ↑"
-    SORT_ICON_DESC = " ↓"
-    # 旧版后缀，仅用于 _strip_sort_markers 兼容剥离
-    _LEGACY_SORT_ICON_HINT_SUFFIX = " ⇅"
+    # 历史文本后缀，仅用于 _strip_sort_markers 兼容剥离
+    _LEGACY_SORT_ICON_HINT_SUFFIX = " ↑↓"
+    _LEGACY_SORT_ICON_ASC_SUFFIX = " ↑"
+    _LEGACY_SORT_ICON_DESC_SUFFIX = " ↓"
+    _LEGACY_SORT_ICON_HINT_SUFFIX_OLD = " ⇅"
     _LEGACY_TRI_ASC_SUFFIX = " ▲"
     _LEGACY_TRI_DESC_SUFFIX = " ▼"
-    # 先匹配较长后缀「 ↑↓」，再匹配 2 字符（旧三角、单箭头、旧 ⇅）
     _SUFFIXES = (
-        SORT_ICON_HINT,
+        _LEGACY_SORT_ICON_HINT_SUFFIX,
         _LEGACY_TRI_DESC_SUFFIX,
         _LEGACY_TRI_ASC_SUFFIX,
-        SORT_ICON_DESC,
-        SORT_ICON_ASC,
-        _LEGACY_SORT_ICON_HINT_SUFFIX,
+        _LEGACY_SORT_ICON_DESC_SUFFIX,
+        _LEGACY_SORT_ICON_ASC_SUFFIX,
+        _LEGACY_SORT_ICON_HINT_SUFFIX_OLD,
     )
-    # 历史：图标曾在左侧（升级后剥离，避免重复）
     _LEGACY_PREFIX_HINT = "⇅ "
     _LEGACY_PREFIX_ASC = "▲ "
     _LEGACY_PREFIX_DESC = "▼ "
 
     def __init__(self, table):
         self.table = table
+        self._sort_header = ensure_sort_indicator_header(table)
 
     @staticmethod
     def _sort_header_default_fg() -> QBrush:
@@ -135,24 +133,11 @@ class PointsTableSortUI:
             sortable = self._sortable_columns()
             for col in range(self.table.columnCount()):
                 base = self._strip_sort_markers(self._header_text(col))
-                if col in sortable:
-                    if (
-                        active_column == col
-                        and active_order is not None
-                        and active_order == SortStateManager.SORT_ASC
-                    ):
-                        suffix = self.SORT_ICON_ASC
-                    elif (
-                        active_column == col
-                        and active_order is not None
-                        and active_order == SortStateManager.SORT_DESC
-                    ):
-                        suffix = self.SORT_ICON_DESC
-                    else:
-                        suffix = self.SORT_ICON_HINT
-                    self._set_header_text(col, f"{base}{suffix}")
-                else:
-                    self._set_header_text(col, base)
+                self._set_header_text(col, base)
+
+            header = self._sort_header
+            header.set_sortable_columns(sortable)
+            header.set_sort_indicator(active_column, active_order)
 
             self._apply_header_foregrounds(active_column, active_order)
 

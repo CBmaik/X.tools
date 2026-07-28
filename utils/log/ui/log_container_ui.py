@@ -1,26 +1,16 @@
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QTextEdit,
-    QLineEdit, QLabel, QFrame, QButtonGroup, QSizePolicy, QAbstractItemView,
+    QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QLineEdit, QLabel, QFrame, QSizePolicy,
 )
-from PyQt6.QtCore import Qt, QObject, QEvent
+from PyQt6.QtCore import Qt
+from components.common.close_x_button import CloseXButton
+from components.common.inline_search_field import (
+    refresh_inline_search_field,
+    setup_inline_search_field,
+)
 from components.custom_scrollbar import CustomScrollBar
+from components.scrollbar_helper import install_combo_scrollbars
 from utils.logger import global_logger, debug_log  # ✅ 修复：添加全局导入（解决NameError）
 from utils.style_manager import global_style_manager
-
-
-class _LogToolbarComboScrollbarFilter(QObject):
-    """下拉列表悬停时常显自定义滚动条。"""
-
-    def __init__(self, vertical: CustomScrollBar, parent: QObject | None = None) -> None:
-        super().__init__(parent)
-        self._vertical = vertical
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-        if event.type() == QEvent.Type.Enter:
-            self._vertical.set_container_has_cursor(True)
-        elif event.type() == QEvent.Type.Leave:
-            self._vertical.set_container_has_cursor(False)
-        return False
 
 
 class LogContainerUI:
@@ -129,12 +119,12 @@ class LogContainerUI:
         search_box = page_data.get("search_box")
         if search_style:
             cls._safe_set_stylesheet(search_box, search_style)
+            refresh_inline_search_field(search_box)
 
         chip_style = cls._log_style("log_clear_chip")
-        for key in ("search_filter_reset_btn", "search_clear_btn"):
-            btn = page_data.get(key)
-            if chip_style:
-                cls._safe_set_stylesheet(btn, chip_style)
+        reset_btn = page_data.get("search_filter_reset_btn")
+        if chip_style:
+            cls._safe_set_stylesheet(reset_btn, chip_style)
 
         icon_style = cls._log_style("log_icon_btn")
         clear_btn = page_data.get("clear_btn")
@@ -249,10 +239,8 @@ class LogContainerUI:
         toolbar_layout.addWidget(search_filter_reset_btn)
 
         search_box = self._create_search_box(toolbar, page_data)
+        search_clear_btn = getattr(search_box, "_inline_clear_btn", None)
         toolbar_layout.addWidget(search_box)
-
-        search_clear_btn = self._create_search_clear_button(toolbar, page_data)
-        toolbar_layout.addWidget(search_clear_btn)
 
         toolbar_layout.addWidget(self._toolbar_divider(toolbar))
         clear_btn = self._create_clear_button(toolbar, page_data)
@@ -311,37 +299,26 @@ class LogContainerUI:
         """为工具栏下拉列表替换为项目 CustomScrollBar。"""
         if not cls._is_widget_alive(combo):
             return
-        if getattr(combo, "_log_toolbar_v_scroll", None) is not None:
-            cls._refresh_toolbar_combo_scrollbar(combo)
-            return
-
-        view = combo.view()
-        if view is None:
-            return
-
-        view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-
-        vbar = CustomScrollBar(Qt.Orientation.Vertical, view)
-        view.setVerticalScrollBar(vbar)
-        combo._log_toolbar_v_scroll = vbar  # type: ignore[attr-defined]
-
-        hover_filter = _LogToolbarComboScrollbarFilter(vbar, view)
-        combo._log_toolbar_scroll_filter = hover_filter  # type: ignore[attr-defined]
-        viewport = view.viewport()
-        if viewport is not None:
-            viewport.installEventFilter(hover_filter)
+        install_combo_scrollbars(combo)
+        view = combo.view() if combo is not None else None
+        if view is not None:
+            vbar = view.verticalScrollBar()
+            if isinstance(vbar, CustomScrollBar):
+                combo._log_toolbar_v_scroll = vbar  # type: ignore[attr-defined]
 
     @classmethod
     def _refresh_toolbar_combo_scrollbar(cls, combo: QComboBox | None) -> None:
         if not cls._is_widget_alive(combo):
             return
+        install_combo_scrollbars(combo)
         vbar = getattr(combo, "_log_toolbar_v_scroll", None)
+        if vbar is None:
+            view = combo.view()
+            if view is not None and isinstance(view.verticalScrollBar(), CustomScrollBar):
+                vbar = view.verticalScrollBar()
+                combo._log_toolbar_v_scroll = vbar  # type: ignore[attr-defined]
         if vbar is not None and hasattr(vbar, "apply_theme"):
-            try:
-                vbar.apply_theme()
-            except RuntimeError:
-                pass
+            vbar.apply_theme()
     
     def _create_search_filter_combo(self, toolbar, page_data):
         """
@@ -578,7 +555,7 @@ class LogContainerUI:
 
         仅在选择具体设备时显示，点击后恢复为「全部设备」。
         """
-        btn = QPushButton("×", toolbar)
+        btn = CloseXButton(toolbar)
         btn.setObjectName("MqttLogDeviceFilterResetBtn")
         btn.setVisible(False)
         side = self._TOOLBAR_H
@@ -677,34 +654,21 @@ class LogContainerUI:
             search_box.setStyleSheet(search_style)
         # 设置文本光标
         search_box.setCursor(Qt.CursorShape.IBeamCursor)
+
+        # unified search chrome
+        setup_inline_search_field(
+            search_box,
+            height=None,
+            min_width=None,
+            apply_style=False,
+            add_icon=True,
+            clear=True,
+        )
         
         # 初始化搜索关键词
         page_data['current_search_keyword'] = ""
         
         return search_box
-    
-    def _create_search_clear_button(self, toolbar, page_data):
-        """
-        创建搜索清除按钮
-        
-        Args:
-            toolbar: 工具栏
-            page_data: 页签数据字典
-            
-        Returns:
-            QPushButton: 搜索清除按钮
-        """
-        search_clear_btn = QPushButton("×", toolbar)
-        search_clear_btn.setFixedSize(self._TOOLBAR_H, self._TOOLBAR_H)
-        search_clear_btn.setVisible(False)
-        chip_style = self._log_style("log_clear_chip")
-        if chip_style:
-            search_clear_btn.setStyleSheet(chip_style)
-        # 设置手形光标
-        search_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        search_clear_btn.setToolTip("清空搜索")
-        
-        return search_clear_btn
     
     def _create_clear_button(self, toolbar, page_data):
         """

@@ -48,6 +48,6 @@ class MqttPageCreator:
         
         # 将主内容区域添加到页面布局
         mqtt_page_layout.addWidget(main_content_container, 1)
-        
-        # 返回创建的页面和表单
-        return mqtt_page, mqtt_form
+
+        # 返回创建的页面、表单和关键控件引用（避免后续 findChild 查找）
+        return mqtt_page, mqtt_form, main_content_container, mqtt_config_label

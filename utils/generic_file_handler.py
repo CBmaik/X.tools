@@ -1,63 +1,8 @@
 import os
-from typing import Optional
 from utils.path_manager import global_path_manager
 from utils.logger import global_logger
 from utils.base_classes import BaseFileHandler
 
-
-class AsyncGenericFileHandler:
-    """通用文件处理工具类 - 异步版本"""
-    
-    @staticmethod
-    async def check_dev_key_unique_async(dev_key, exclude_file_path=None, file_type=None):
-        from utils.tab_device_service import TabDeviceService
-
-        return TabDeviceService.check_dev_key_unique(
-            dev_key, exclude_file_path=exclude_file_path, file_type=file_type
-        )
-    
-    @staticmethod
-    async def check_file_name_unique_async(file_name, directory_path, exclude_file_path=None):
-        """异步检查文件名是否唯一"""
-        from utils.async_file_utils import async_listdir, async_exists
-        
-        normalized_file_name = file_name.lower().strip() if file_name else ""
-        normalized_exclude_path = os.path.normpath(exclude_file_path) if exclude_file_path else None
-        
-        if not await async_exists(directory_path):
-            return True
-        
-        file_names = await async_listdir(directory_path)
-        
-        for existing_file_name in file_names:
-            existing_base_name, _ = os.path.splitext(existing_file_name)
-            
-            if existing_base_name.lower().strip() == normalized_file_name:
-                existing_file_path = os.path.join(directory_path, existing_file_name)
-                normalized_existing_path = os.path.normpath(existing_file_path)
-                
-                if not normalized_exclude_path or normalized_existing_path != normalized_exclude_path:
-                    global_logger.debug(f"发现重复文件名: '{file_name}' 与现有文件 '{existing_file_name}'")
-                    return False
-        
-        return True
-    
-    @staticmethod
-    async def delete_file_async(file_path):
-        """异步删除文件（带重试机制）"""
-        from utils.async_file_utils import async_remove, async_exists
-        
-        if not await async_exists(file_path):
-            global_logger.warning(f"文件不存在: {file_path}")
-            return False
-        
-        return await async_remove(file_path)
-
-
-async def async_exists(path: str) -> bool:
-    """异步检查路径是否存在"""
-    from utils.async_file_utils import async_exists as _async_exists
-    return await _async_exists(path)
 
 class GenericFileHandler(BaseFileHandler):
     """通用文件处理工具类，负责文件的基本操作，如复制、删除、检查等"""

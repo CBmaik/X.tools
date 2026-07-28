@@ -9,9 +9,9 @@ from utils.theme_palette import is_app_dark, text_primary
 
 
 def _input_error_style() -> str:
-    from utils.glass_styles import glass_inset_background
+    from utils.design_tokens import color
 
-    bg = glass_inset_background(dark=True) if is_app_dark() else "rgba(255, 255, 255, 0.98)"
+    bg = color("surface-inset", dark=is_app_dark()) if is_app_dark() else "rgba(255, 255, 255, 0.98)"
     return (
         f"background: {bg}; color: {text_primary()}; border: 2px solid #e74c3c; "
         "border-radius: 8px; padding: 5px;"

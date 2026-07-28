@@ -120,12 +120,20 @@ class MqttPublishTimerMixin:
                 stats,
                 connected=self._is_client_connected(),
             ):
-                global_logger.debug(
-                    f"批量发布 defer: queue_depth={stats.get('queue_depth')}, "
-                    f"pending={stats.get('pending')}, "
-                    f"wire_hooks={stats.get('wire_hooks_pending')}, "
-                    f"tab={getattr(self, 'tab_title', '')}"
-                )
+                if getattr(self, "is_publishing", False) and self._is_client_connected():
+                    global_logger.warning(
+                        f"批量发布 defer: queue_depth={stats.get('queue_depth')}, "
+                        f"pending={stats.get('pending')}, "
+                        f"wire_hooks={stats.get('wire_hooks_pending')}, "
+                        f"tab={getattr(self, 'tab_title', '')}"
+                    )
+                else:
+                    global_logger.debug(
+                        f"批量发布 defer: queue_depth={stats.get('queue_depth')}, "
+                        f"pending={stats.get('pending')}, "
+                        f"wire_hooks={stats.get('wire_hooks_pending')}, "
+                        f"tab={getattr(self, 'tab_title', '')}"
+                    )
                 return
         task = AsyncBatchPublishTask(
             self.client,

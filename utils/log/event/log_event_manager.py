@@ -53,17 +53,25 @@ class LogEventManager:
                 lambda index: self._on_log_filter_changed(page_data)
             )
 
-        # 连接搜索框信号
+        # 连接搜索框信号（保留清除按钮 textChanged，勿用 disconnect() 全拆）
         if 'search_box' in page_data:
-            page_data['search_box'].textChanged.connect(
-                lambda text: self._on_search_text_changed(text, page_data)
-            )
+            box = page_data['search_box']
+            prev = getattr(box, '_log_search_handler', None)
+            if prev is not None:
+                try:
+                    box.textChanged.disconnect(prev)
+                except (TypeError, RuntimeError):
+                    pass
+            handler = lambda text, pd=page_data: self._on_search_text_changed(text, pd)
+            box._log_search_handler = handler
+            box.textChanged.connect(handler)
+            try:
+                from components.common.inline_search_field import refresh_inline_search_field
+                refresh_inline_search_field(box)
+            except Exception:
+                pass
         
-        # 连接搜索清除按钮信号
-        if 'search_clear_btn' in page_data:
-            page_data['search_clear_btn'].clicked.connect(
-                lambda: self._on_search_clear_btn_clicked(page_data)
-            )
+        # 搜索清除：内联按钮由 attach_inline_clear 负责清空；textChanged 驱动刷新
         
         # 连接清除日志按钮信号
         if 'clear_btn' in page_data:
@@ -309,17 +317,22 @@ class LogEventManager:
                 pass
         
         if 'search_box' in page_data and page_data['search_box'] is not None:
+            box = page_data['search_box']
+            handler = getattr(box, '_log_search_handler', None)
+            if handler is not None:
+                try:
+                    box.textChanged.disconnect(handler)
+                except (TypeError, RuntimeError):
+                    pass
+                box._log_search_handler = None
             try:
-                page_data['search_box'].textChanged.disconnect()
-            except TypeError:
+                from components.common.inline_search_field import refresh_inline_search_field
+                refresh_inline_search_field(box)
+            except Exception:
                 pass
-        
-        if 'search_clear_btn' in page_data and page_data['search_clear_btn'] is not None:
-            try:
-                page_data['search_clear_btn'].clicked.disconnect()
-            except TypeError:
-                pass
-        
+
+        # search_clear_btn 由 attach_inline_clear 自管信号，勿 disconnect
+
         if 'clear_btn' in page_data and page_data['clear_btn'] is not None:
             try:
                 page_data['clear_btn'].clicked.disconnect()
@@ -399,11 +412,6 @@ class LogEventManager:
         """
         page_data['current_search_keyword'] = text.lower()
 
-        # 显示/隐藏搜索清除按钮
-        search_clear_btn = page_data.get('search_clear_btn')
-        if search_clear_btn:
-            search_clear_btn.setVisible(bool(text.strip()))
-
         # ✅ 性能优化：防抖（间隔与 JSON 搜索高亮共用配置）
         if self._search_debounce_timer:
             self._search_debounce_timer.stop()
@@ -422,48 +430,6 @@ class LogEventManager:
             lambda: self.display_manager.update_log_display(page_data)
         )
         self._search_debounce_timer.start()
-    
-    def _on_search_clear_btn_clicked(self, page_data):
-        """
-        搜索清除按钮点击处理
-        
-        Args:
-            page_data: 页签数据字典
-        """
-        try:
-            # 清空搜索框
-            search_box = page_data.get('search_box')
-            if search_box:
-                search_box.clear()
-            
-            # 隐藏搜索清除按钮
-            search_clear_btn = page_data.get('search_clear_btn')
-            if search_clear_btn:
-                search_clear_btn.setVisible(False)
-            
-            # 重置搜索关键词并触发日志更新
-            page_data['current_search_keyword'] = ""
-
-            virtual_list = page_data.get('virtual_log_list')
-            if virtual_list is not None and hasattr(virtual_list, 'set_search_keyword'):
-                virtual_list.set_search_keyword("")
-            else:
-                log_editor = page_data.get('log_editor')
-                if log_editor and hasattr(log_editor, 'highlighter') and log_editor.highlighter:
-                    log_editor.highlighter.set_search_keyword("")
-
-            self.display_manager.update_log_display(page_data)
-            
-            # 记录操作日志
-            from utils.logger import global_logger
-            global_logger.info(f"清空日志搜索: {page_data.get('title', 'Unknown')}")
-        except Exception as e:
-            # 记录错误日志
-            from utils.logger import global_logger
-            global_logger.error(f"执行清空搜索操作失败: {e}", exc_info=True)
-            # 显示错误提示
-            if hasattr(self.parent, 'tooltip') and self.parent.tooltip:
-                self.parent.tooltip.show_tooltip(f"执行清空搜索操作失败: {str(e)}", status="error")
     
     def _on_clear_btn_clicked(self, page_data):
         """

@@ -11,6 +11,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QDateTime, QTime, pyqtSignal
 
+from components.dialogs.rounded_dialog_shell import RoundedDialogShellMixin
+
 
 class CustomDateTimePicker(QFrame):
     """自定义日期时间选择器组件"""
@@ -108,15 +110,17 @@ class CustomDateTimePicker(QFrame):
         super().mousePressEvent(event)
 
 
-class DateTimePopup(QDialog):
+class DateTimePopup(RoundedDialogShellMixin, QDialog):
     """日期时间选择弹窗"""
 
     dateTimeSelected = pyqtSignal(QDateTime)
+    shell_fill_token = "surface-elevated"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("DateTimePopup")
         self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self._init_rounded_shell()
         self.current_datetime = QDateTime.currentDateTime()
         self.hour_list = None
         self.minute_list = None
@@ -216,6 +220,9 @@ class DateTimePopup(QDialog):
             time_list.addItem(item)
 
         time_list.itemClicked.connect(click_handler)
+        from components.scrollbar_helper import install_custom_scrollbars
+
+        install_custom_scrollbars(time_list)
         return time_list
 
     def on_minute_changed(self, item):

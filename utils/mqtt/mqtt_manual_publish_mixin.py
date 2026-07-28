@@ -24,12 +24,9 @@ class MqttManualPublishMixin:
             if not hasattr(self, 'client') or not self.client or not self.is_publishing:
                 return
             
-            # 更新上次发布时间戳
-            self.last_publish_time = time.time()
-            
             # 整分钟模式下，如果是第一次发布，设置基准时间
             if self.on_minute and self.minute_base_time is None:
-                self.minute_base_time = floor_minute_epoch(self.last_publish_time)
+                self.minute_base_time = floor_minute_epoch(time.time())
             
             # 检查客户端是否已连接，如果未连接，延迟后重试
             if not self.client.is_connected():

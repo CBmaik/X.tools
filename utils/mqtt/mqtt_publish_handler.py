@@ -29,8 +29,8 @@ class MqttPublishHandler:
     
     # 分批发布的测点数量阈值
     BATCH_SIZE = 50
-    # 最大设备数量限制（默认 1；可通过 MQTT_PUBLISH_MAX_DEVS_PER_MESSAGE 分级调高）
-    MAX_DEVS_PER_MESSAGE = 1
+    # 最大设备数量限制（默认 2；可通过 MQTT_PUBLISH_MAX_DEVS_PER_MESSAGE 分级调高；fault 回退 1）
+    MAX_DEVS_PER_MESSAGE = 2
     
     def _max_payload_bytes(self) -> int:
         """出站 payload 上限（KiB 配置，上限 256KB）。"""
@@ -221,10 +221,14 @@ class MqttPublishHandler:
                     return False, f"设备 {i} 必须是字典"
                 if "devKey" not in dev:
                     return False, f"设备 {i} 缺少 devKey"
-                if "points" not in dev:
-                    return False, f"设备 {i} 缺少 points"
-                if not isinstance(dev.get("points"), list):
+                has_points = "points" in dev
+                has_event = "event" in dev
+                if not has_points and not has_event:
+                    return False, f"设备 {i} 缺少 points 和 event"
+                if has_points and not isinstance(dev.get("points"), list):
                     return False, f"设备 {i} 的 points 必须是列表"
+                if has_event and not isinstance(dev.get("event"), list):
+                    return False, f"设备 {i} 的 event 必须是列表"
             
             # 检查消息大小
             too_large, size = self._check_message_size(message)
@@ -696,6 +700,18 @@ class MqttPublishHandler:
 
         import time
         current_time = time.time()
+        try:
+            from utils.mqtt import global_mqtt_manager
+
+            mqtt_client = global_mqtt_manager.get_client(tab_title)
+            publish_mgr = getattr(mqtt_client, "publish_manager", None)
+            if publish_mgr is not None and hasattr(
+                publish_mgr, "record_wire_publish_success"
+            ):
+                publish_mgr.record_wire_publish_success()
+        except Exception:
+            pass
+
         log_key = f"{tab_title}_{filename}"
         last_log_time = self._last_publish_log_time.get(log_key, 0)
         if current_time - last_log_time > 30:

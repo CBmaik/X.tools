@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Dict
 
-from utils.design_tokens import color, primary_rgba, state_layer_hover, state_layer_pressed
-from utils.surface_styles import flat_combo_stylesheet, flat_input_stylesheet, flat_line_edit_stylesheet
+from utils.design_tokens import color, primary_rgba, radius, state_layer_hover, state_layer_pressed
+from utils.surface_styles import flat_combo_stylesheet, flat_input_stylesheet
 
 
 def _lt(name: str) -> str:
@@ -22,12 +22,31 @@ def _gw_form_bundle(arrow: str) -> Dict[str, str]:
     on_primary = _lt("on-primary")
     border_subtle = _lt("border-subtle")
     hover = state_layer_hover(dark=False)
-    pressed = state_layer_pressed(dark=False)
+    state_layer_pressed(dark=False)
     sel_bg = _lt("selection-bg")
 
-    form_input = flat_line_edit_stylesheet(dark=False).replace("font-size: 12px", "font-size: 13px").replace(
-        "padding: 5px", "padding: 8px 10px"
-    ).replace("min-height: 20px;", "min-height: 20px;")
+    r_sm = radius("sm")
+    form_input = f"""QLineEdit {{
+    background-color: {inset};
+    color: {fg};
+    border: 1px solid {border_subtle};
+    border-radius: {r_sm}px;
+    padding: 8px 10px;
+    font-size: 13px;
+    min-height: 20px;
+    selection-background-color: {sel_bg};
+}}
+QLineEdit:hover {{
+    background-color: {elevated};
+    border-color: {primary};
+}}
+QLineEdit:focus {{
+    border-color: {primary};
+    background-color: {_lt("input-bg-focus")};
+}}
+QLineEdit::placeholder {{
+    color: {muted};
+}}"""
 
     return {
         "form_label": f"""color: {muted};
@@ -37,12 +56,13 @@ min-width: 88px;""",
         "form_input": form_input,
         "form_copyable": f"""#CopyableLineEdit {{
     background-color: {inset};
-    border: none;
-    border-radius: 6px;
+    border: 1px solid {border_subtle};
+    border-radius: {r_sm}px;
     min-height: 36px;
 }}
 #CopyableLineEdit:hover {{
     background-color: {elevated};
+    border-color: {primary};
 }}""",
         "form_copyable_edit": f"""QLineEdit {{
     background: transparent;
@@ -68,6 +88,21 @@ QPushButton#GatewaySnCopyButton:hover {{
     background-color: {hover};
 }}
 QPushButton#GatewaySnCopyButton:pressed {{
+    background-color: {primary_rgba(0.14)};
+}}""",
+        "form_copyable_edit_btn": f"""QPushButton#GatewaySnEditButton {{
+    background: transparent;
+    border: none;
+    border-left: 1px solid {border_subtle};
+    padding: 0;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 36px;
+}}
+QPushButton#GatewaySnEditButton:hover {{
+    background-color: {hover};
+}}
+QPushButton#GatewaySnEditButton:pressed {{
     background-color: {primary_rgba(0.14)};
 }}""",
         "form_combo": flat_combo_stylesheet(
@@ -176,7 +211,9 @@ QTextEdit#GatewayResultText QScrollBar::sub-page:vertical {{
         "close_button": f"""QPushButton#GatewayCloseBtn {{
     background: transparent;
     border: none;
-    padding: 4px;
+    padding: 0;
+    margin: 0;
+    text-align: center;
     border-radius: 4px;
     min-width: 28px;
     max-width: 28px;
@@ -224,22 +261,21 @@ def apply_light_dialog_patches(light_palettes: dict, arrow_path: str) -> None:
 
     fg = _lt("foreground")
     muted = _lt("muted")
-    surface = _lt("surface")
     elevated = _lt("surface-elevated")
     inset = _lt("surface-inset")
     primary = _lt("primary")
     primary_hover = _lt("primary-hover")
     on_primary = _lt("on-primary")
     border_subtle = _lt("border-subtle")
-    hover = state_layer_hover(dark=False)
-    pressed = state_layer_pressed(dark=False)
+    state_layer_hover(dark=False)
+    state_layer_pressed(dark=False)
     sel_bg = _lt("selection-bg")
 
     gateway = light_palettes.get("gateway_dialog")
     if gateway is not None:
         gateway.update(gw)
 
-    for cat in ("model_import_dialog", "point_detail_dialog", "service_detail_dialog"):
+    for cat in ("model_import_dialog", "point_detail_dialog"):
         pal = light_palettes.get(cat)
         if pal is not None:
             pal.update(gw)
@@ -263,7 +299,7 @@ padding: 0 0 8px 0;"""
 }"""
 
     detail_extra = {
-        "dialog": f"QDialog {{ background-color: {surface}; }}",
+        "dialog": "QDialog { background-color: transparent; border: none; }",
         "title": f"""color: {fg};
 font-size: 16px;
 font-weight: 600;
@@ -325,14 +361,14 @@ QPushButton:hover {{
 }}""",
     }
 
-    for cat in ("point_detail_dialog", "service_detail_dialog"):
+    for cat in ("point_detail_dialog",):
         pal = light_palettes.get(cat)
         if pal is not None:
             pal.update(detail_extra)
 
-    service = light_palettes.get("service_detail_dialog")
-    if service is not None:
-        service["service_selector_shell"] = f"""QFrame#serviceInputComboShell {{
+    point = light_palettes.get("point_detail_dialog")
+    if point is not None:
+        point["service_selector_shell"] = f"""QFrame#serviceInputComboShell {{
     background: {inset};
     border: none;
     border-radius: 6px;
@@ -369,9 +405,9 @@ QFrame#serviceInputComboShell QToolButton#serviceInputChevron {{
     confirm = light_palettes.get("confirm_dialog")
     if confirm is not None:
         confirm["dialog"] = f"""QDialog {{
-    background: {surface};
+    background: transparent;
     border: none;
-    border-radius: 8px;
+    border-radius: {radius("lg")}px;
 }}"""
         confirm["title"] = f"color: {fg}; font-size: 16px; font-weight: bold; background: transparent;"
         confirm["message"] = f"""color: {muted};
@@ -379,36 +415,40 @@ QFrame#serviceInputComboShell QToolButton#serviceInputChevron {{
     background: transparent;
     border: none;
     padding: 6px 4px;"""
+        r_md = radius("md")
+        destructive = _lt("destructive")
+        on_primary = _lt("on-primary")
         confirm["cancel_button"] = f"""QPushButton {{
     background: {elevated};
     color: {muted};
     border: none;
-    border-radius: 4px;
-    padding: 6px 16px;
+    border-radius: {r_md}px;
+    padding: 8px 18px;
     font-size: 14px;
 }}
 QPushButton:hover {{
     background: {inset};
     color: {fg};
 }}"""
-        confirm["confirm_button"] = """QPushButton {
-    background: rgba(252, 92, 101, 0.90);
-    color: #ffffff;
+        confirm["confirm_button"] = f"""QPushButton {{
+    background: {destructive};
+    color: {on_primary};
     border: none;
-    border-radius: 4px;
-    padding: 6px 16px;
+    border-radius: {r_md}px;
+    padding: 8px 18px;
     font-size: 14px;
-}
-QPushButton:hover {
-    background: rgba(252, 92, 101, 1);
-}"""
+    font-weight: 600;
+}}
+QPushButton:hover {{
+    background: #B91C1C;
+}}"""
 
     file_dlg = light_palettes.get("file_dialog")
     if file_dlg is not None:
         file_dlg["dialog"] = f"""QDialog {{
-    background: {surface};
+    background: transparent;
     border: none;
-    border-radius: 8px;
+    border-radius: {radius("lg")}px;
 }}"""
         file_dlg["title"] = f"color: {fg}; font-size: 16px; font-weight: bold; background: transparent;"
         file_dlg["label"] = f"color: {muted}; font-size: 14px; background: transparent;"
@@ -426,16 +466,33 @@ QPushButton:hover {
 
     window = light_palettes.get("window")
     if window is not None:
-        window["gateway_container"] = f"QDialog {{ background-color: {surface}; }}"
-        window["model_import_dialog"] = f"QDialog {{ background-color: {surface}; }}"
-        window["detail_dialog"] = f"QDialog {{ background-color: {surface}; }}"
-        window["subscribe_settings_dialog"] = f"QDialog {{ background-color: {surface}; }}"
+        r_lg = radius("lg")
+        # 底板由 paintEvent 绘制；QSS 保持透明以露出圆角外蒙版
+        window["gateway_container"] = (
+            f"QDialog {{"
+            f" background-color: transparent;"
+            f" border: none;"
+            f" border-radius: {r_lg}px;"
+            f" }}"
+        )
+        window["model_import_dialog"] = (
+            f"QDialog {{ background-color: transparent; border: none; "
+            f"border-radius: {r_lg}px; }}"
+        )
+        window["detail_dialog"] = (
+            f"QDialog {{ background-color: transparent; color: {fg}; "
+            f"border: none; border-radius: {r_lg}px; }}"
+        )
+        window["subscribe_settings_dialog"] = (
+            f"QDialog {{ background-color: transparent; border: none; "
+            f"border-radius: {r_lg}px; }}"
+        )
 
     sub = light_palettes.get("subscribe_settings_dialog")
     if sub is not None:
         sub.update({
             "dialog": f"""QDialog {{
-    background: {surface};
+    background: transparent;
     color: {fg};
 }}
 QScrollArea {{
@@ -523,25 +580,25 @@ QPushButton:disabled {{
     color: {muted};
     background: {elevated};
 }}""",
-            "write_map_remove_btn": """QPushButton {
-    background: rgba(252, 92, 101, 0.08);
-    color: #c0392b;
+            "write_map_remove_btn": f"""QPushButton {{
+    background: rgba(220, 38, 38, 0.08);
+    color: {_lt("destructive")};
     border: none;
-    border-radius: 8px;
+    border-radius: {radius("md")}px;
     font-size: 20px;
     font-weight: 600;
     padding: 0;
-}
-QPushButton:hover {
-    background: rgba(252, 92, 101, 0.14);
-}
-QPushButton:pressed {
-    background: rgba(252, 92, 101, 0.22);
-}
-QPushButton:disabled {
-    color: #a3a3a3;
-    background: #eef2f2;
-}""",
+}}
+QPushButton:hover {{
+    background: rgba(220, 38, 38, 0.14);
+}}
+QPushButton:pressed {{
+    background: rgba(220, 38, 38, 0.22);
+}}
+QPushButton:disabled {{
+    color: {muted};
+    background: {elevated};
+}}""",
             "tip_type_selected": f"""QPushButton {{
     background: {primary};
     color: {on_primary};

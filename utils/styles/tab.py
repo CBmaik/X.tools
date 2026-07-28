@@ -7,16 +7,16 @@ from utils.design_tokens import color, font_stack, radius
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
-    elevated = color("surface-elevated", dark=True)
     muted = color("muted", dark=True)
-    fg = color("foreground", dark=True)
+    color("foreground", dark=True)
     primary = color("primary", dark=True)
     bg = color("background", dark=True)
     return {
         "normal": f"""background: transparent;
 border: none;
 border-radius: {radius('sm')}px;""",
-        "active": f"""background: {elevated};
+        # active 底透明，选中面由 WorkspaceTabSlideChrome 滑动胶囊承担
+        "active": f"""background: transparent;
 border: none;
 border-radius: {radius('sm')}px;""",
         "label_active": f"""background: transparent;

@@ -1,0 +1,32 @@
+card_order:
+- 网关.db
+client_id: mqtt_publisher_1784897330
+data_retention_size: '50'
+data_storage_enabled: true
+gateway_device_file: 网关.db
+gateway_edgesync_format: chintm
+gateway_model: echo
+gateway_sn: 01070106MXW2YN2FV56V
+name: 生产环境-BEMS
+password: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtOTVnN2tzcnNzZ3BqZ2kifQ.Db-7GNBGSofJSpAtswfZj8xxhi5jXDYTgmYBZaU7w30
+point_batch_size: '50'
+port: 1883
+publish_control:
+  decimal_place: '2'
+  incremental_value: 27.4
+  interval: '60'
+  publish_mode: 自动
+  step_size: '0.1'
+  whole_minute: true
+server: mqtt.chintx.com
+sub_topics: persistent://aiot/mqtt/iot/m95g7/m95g7ksrssgpjgi/set
+subscribe_tip_enabled: true
+subscribe_tip_type: tooltip
+subscribe_topic_config: []
+subscribe_write_map_rows:
+- dst_tag: ''
+  dst_val: ''
+  src_tag: ''
+  src_val: ''
+topic: persistent://aiot/mqtt/iot/m95g7/m95g7ksrssgpjgi/report
+username: m95g7ksrssgpjgi

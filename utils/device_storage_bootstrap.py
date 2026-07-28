@@ -6,7 +6,7 @@ import os
 
 from utils.logger import global_logger
 from utils.path_manager import global_path_manager
-from utils.tab_device_migrator import MigrationReport, migrate_all_tabs, maybe_migrate_tab
+from utils.tab_device_migrator import MigrationReport, migrate_all_tabs
 from utils.tab_device_store import TabDeviceStore
 
 

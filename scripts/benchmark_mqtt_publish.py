@@ -101,9 +101,75 @@ def _run_scenario(
         "drain_ms": round(drain_ms, 2),
         "drain_ok": drain_ok,
         "wire_msgs_per_sec": stats.get("wire_msgs_per_sec"),
+        "wire_lifetime_mps": stats.get("wire_lifetime_mps"),
         "avg_wire_latency_ms": stats.get("avg_wire_latency_ms"),
         "async_rejected": stats.get("async_rejected"),
         "wire_hooks_pending": stats.get("wire_hooks_pending"),
+    }
+
+
+def _diagnose_bottleneck(results: list[dict]) -> dict:
+    """根据 gap / max_devs 扫参结果判断瓶颈层。"""
+    if not results:
+        return {"bottleneck": "unknown", "reason": "no runs"}
+
+    by_gap = {}
+    for r in results:
+        by_gap.setdefault(r["gap_ms"], []).append(r)
+
+    gaps = sorted(by_gap.keys())
+    reason_parts = []
+    bottleneck = "wire_gap"
+
+    if len(gaps) >= 2:
+        low_gap, high_gap = gaps[0], gaps[-1]
+        low_drain = statistics.median([r["drain_ms"] for r in by_gap[low_gap] if r["drain_ok"]])
+        high_drain = statistics.median([r["drain_ms"] for r in by_gap[high_gap] if r["drain_ok"]])
+        if high_gap > 0 and low_gap < high_gap:
+            ratio = high_drain / max(low_drain, 1.0)
+            if ratio >= 1.4:
+                bottleneck = "wire_gap"
+                reason_parts.append(
+                    f"gap {high_gap}→{low_gap}ms 时 drain 约 {high_drain:.0f}→{low_drain:.0f}ms，"
+                    f"吞吐受 wire gap 主导"
+                )
+            elif low_gap <= 5 and abs(low_drain - high_drain) / max(high_drain, 1.0) < 0.15:
+                bottleneck = "wire_floor"
+                reason_parts.append(
+                    f"gap≤{high_gap}ms 时 drain 变化 <15%，已接近调度/写包地板"
+                )
+
+    max_devs_set = sorted({r["max_devs_per_message"] for r in results})
+    if len(max_devs_set) >= 2:
+        samples = {}
+        for d in max_devs_set:
+            matched = [r for r in results if r["max_devs_per_message"] == d and r["drain_ok"]]
+            if matched:
+                samples[d] = statistics.median([r["drain_ms"] for r in matched])
+        if len(samples) >= 2:
+            d_lo, d_hi = min(samples), max(samples)
+            if samples[d_lo] > samples[d_hi] * 1.5:
+                bottleneck = "wire_message_count"
+                reason_parts.append(
+                    f"max_devs {d_lo}→{d_hi} 时 drain 约 {samples[d_lo]:.0f}→{samples[d_hi]:.0f}ms，"
+                    f"减 wire 条数收益显著（优于改协程）"
+                )
+
+    rejected = sum(r.get("rejected", 0) for r in results)
+    if rejected:
+        bottleneck = "queue_backpressure"
+        reason_parts.append(f"存在 async/queue rejected={rejected}，需降组装或提 wire")
+
+    reason_parts.append(
+        "结论：保持 MqttPublishQueue 串行 wire，不迁 asyncio；优先调 max_devs/merge 与 gap"
+    )
+    return {
+        "bottleneck": bottleneck,
+        "reason": "；".join(reason_parts),
+        "recommendation": (
+            "raise MQTT_PUBLISH_MAX_DEVS_PER_MESSAGE / enable merge under broker budget; "
+            "tune MQTT_WIRE_PUBLISH_GAP_MS; do not migrate to asyncio for throughput"
+        ),
     }
 
 
@@ -263,6 +329,7 @@ def main() -> int:
             )
 
     drain_times = [r["drain_ms"] for r in results if r["drain_ok"]]
+    diagnosis = _diagnose_bottleneck(results)
     summary = {
         "schema": "xtools.mqtt_publish_benchmark.v1",
         "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -277,7 +344,12 @@ def main() -> int:
             if drain_times
             else None
         ),
+        "diagnosis": diagnosis,
     }
+    print(
+        f"diagnosis: bottleneck={diagnosis.get('bottleneck')} "
+        f"| {diagnosis.get('reason')}"
+    )
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

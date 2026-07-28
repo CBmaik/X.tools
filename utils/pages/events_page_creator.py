@@ -26,25 +26,19 @@ def _table_initial_has_checked(table) -> bool:
     return initial_count > 0
 
 
-def _load_db_tab_data(file_path, ext, tab_index, *, events_data=None):
-    """从 DB 文件读取指定子 Tab 的数据切片。"""
+def _load_db_tab_data(file_path, ext, tab_index, *, events_data=None, file_data_cache=None):
+    """从 DB 文件读取指定子 Tab 的数据切片（优先内存缓存）。"""
     if ext != ".db":
         return []
     if tab_index == 1 and events_data:
         return events_data
-    try:
-        file_data = global_file_handler.read_file(file_path)
-    except Exception:
-        file_data = None
-    if not file_data:
-        return []
-    if tab_index == 0:
-        return file_data.get("points", []) or []
-    if tab_index == 1:
-        return file_data.get("events", []) or []
-    if tab_index == 2:
-        return file_data.get("services", []) or []
-    return []
+    if isinstance(file_data_cache, dict):
+        cached = file_data_cache.get("data")
+        if isinstance(cached, dict):
+            key = ("points", "events", "services")[tab_index]
+            value = cached.get(key, [])
+            return value if isinstance(value, list) else []
+    return None
 
 
 def _wire_events_table(
@@ -97,17 +91,16 @@ def _wire_events_table(
     tbl.checkbox_state_changed.connect(update_buttons_state)
     update_buttons_state(_table_initial_has_checked(tbl))
 
-    header = tbl.horizontalHeader()
-    if tab_index == 1:
-        header.setSectionResizeMode(9, header.ResizeMode.Fixed)
-        header.resizeSection(9, 170)
-    else:
-        header.setSectionResizeMode(7, header.ResizeMode.Fixed)
-        header.resizeSection(7, 170)
+    # Action column width is managed by FixedActionColumnContainer in dual-table mode
 
     vh = tbl.verticalHeader()
     vh.setDefaultSectionSize(50)
     vh.setSectionResizeMode(vh.ResizeMode.Fixed)
+
+    if tab_index == 0:
+        from utils.pages.points_page_creator import PointsPageCreator
+
+        PointsPageCreator._consume_pending_point_edit(getattr(tbl, "parent", None), tbl)
 
 
 class EventsPageCreator:
@@ -168,10 +161,11 @@ class EventsPageCreator:
         search_layout.setSpacing(8)
         search_layout.setAlignment(Qt.AlignmentFlag.AlignRight)
 
-        import_button = QPushButton("导入")
-        import_button.setFixedHeight(30)
-        apply_themed_style(import_button, "success_action")
-        search_layout.addWidget(import_button)
+        events_import_btn = QPushButton("事件导入")
+        events_import_btn.setFixedHeight(30)
+        events_import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_themed_style(events_import_btn, "import_chip")
+        search_layout.addWidget(events_import_btn)
         top_row_layout.addWidget(search_container)
         events_content_layout.addWidget(top_row_container)
 
@@ -186,6 +180,32 @@ class EventsPageCreator:
 
         loading_overlay = TableLoadingOverlay(content_container)
         tab_table_cache = {}
+        file_data_cache: dict = {"data": None}
+        table = None
+
+        events_import_btn.setVisible(True)
+
+        def _open_events_import_dialog():
+            from components.confirm_dialog import ConfirmDialog
+            from components.dialogs.model_import_dialog import ModelImportDialog
+
+            fp = os.path.join(messagebody_path, page.tab_title, file_name)
+            if not str(fp).lower().endswith(".db"):
+                ConfirmDialog.show_warning(
+                    events_content, "提示", "仅支持 DB 设备文件的事件导入。"
+                )
+                return
+            ev_tbl = tab_table_cache.get(1)
+            ModelImportDialog(
+                events_content,
+                import_file_path=fp,
+                tab_title=page.tab_title,
+                file_name=file_name,
+                target_table=ev_tbl,
+                import_kind="events",
+            ).exec()
+
+        events_import_btn.clicked.connect(_open_events_import_dialog)
 
         def make_device_points_supplier():
             def _supplier():
@@ -194,29 +214,52 @@ class EventsPageCreator:
                     pdata = getattr(cached, "points_data", None)
                     if isinstance(pdata, list):
                         return pdata
-                try:
-                    fd = global_file_handler.read_file(file_path)
-                except Exception:
-                    fd = None
+                fd = file_data_cache.get("data")
                 if isinstance(fd, dict) and isinstance(fd.get("points"), list):
                     return fd.get("points") or []
                 return []
 
             return _supplier
 
-        def create_table_for_tab(tab_index, load_overlay, *, use_events_data=False):
-            data_type = "event" if tab_index == 1 else "service" if tab_index == 2 else None
-            current_data = _load_db_tab_data(
+        def _load_tab_data_async(tab_index, on_ready, *, use_events_data=False):
+            sync_data = _load_db_tab_data(
                 file_path,
                 ext,
                 tab_index,
                 events_data=events_data if use_events_data else None,
+                file_data_cache=file_data_cache,
             )
+            if sync_data is not None:
+                on_ready(sync_data)
+                return
+
+            def _on_read(file_data) -> None:
+                file_data_cache["data"] = file_data
+                slice_data = _load_db_tab_data(
+                    file_path,
+                    ext,
+                    tab_index,
+                    file_data_cache=file_data_cache,
+                )
+                on_ready(slice_data or [])
+
+            global_file_handler.read_file_async(file_path, callback=_on_read)
+
+        def create_table_for_tab(tab_index, load_overlay, *, use_events_data=False, tab_data=None):
+            data_type = "event" if tab_index == 1 else "service" if tab_index == 2 else None
+            if tab_data is None:
+                tab_data = _load_db_tab_data(
+                    file_path,
+                    ext,
+                    tab_index,
+                    events_data=events_data if use_events_data else None,
+                    file_data_cache=file_data_cache,
+                ) or []
             svc_supplier = make_device_points_supplier() if tab_index == 2 else None
             return PointsTable(
                 parent=page,
                 file_name=file_name,
-                points_data=current_data,
+                points_data=tab_data,
                 tab_title=page.tab_title,
                 initial_edit_row=initial_edit_row if tab_index == initial_tab_index else -1,
                 tooltip=tooltip,
@@ -225,45 +268,95 @@ class EventsPageCreator:
                 device_points_supplier=svc_supplier,
             )
 
-        table = create_table_for_tab(initial_tab_index, loading_overlay, use_events_data=True)
-        tab_table_cache[initial_tab_index] = table
-        _wire_events_table(
-            table,
-            loading_overlay,
-            tab_index=initial_tab_index,
-            cached_hit=False,
-            events_content=events_content,
-            points_value_wrap=points_value_wrap,
-            common_actions_wrap=common_actions_wrap,
-            value_edit_widget=value_edit_widget,
-            save_btn=save_btn,
-            delete_btn=delete_btn,
-            cancel_btn=cancel_btn,
+        def _mount_initial(tab_data):
+            nonlocal table
+            table = create_table_for_tab(
+                initial_tab_index, loading_overlay, use_events_data=True, tab_data=tab_data
+            )
+            tab_table_cache[initial_tab_index] = table
+            _wire_events_table(
+                table,
+                loading_overlay,
+                tab_index=initial_tab_index,
+                cached_hit=False,
+                events_content=events_content,
+                points_value_wrap=points_value_wrap,
+                common_actions_wrap=common_actions_wrap,
+                value_edit_widget=value_edit_widget,
+                save_btn=save_btn,
+                delete_btn=delete_btn,
+                cancel_btn=cancel_btn,
+            )
+            content_layout.addWidget(table.get_action_column_container())
+            loading_overlay.hide()
+
+        sync_initial = _load_db_tab_data(
+            file_path,
+            ext,
+            initial_tab_index,
+            events_data=events_data,
+            file_data_cache=file_data_cache,
         )
-        content_layout.addWidget(table)
-        events_content_layout.addWidget(content_container)
+        if sync_initial is not None:
+            _mount_initial(sync_initial)
+        else:
+            loading_overlay.set_message(
+                TableLoadingOverlay.message_for_tab_index(initial_tab_index)
+            )
+            loading_overlay.show()
+            _load_tab_data_async(
+                initial_tab_index,
+                _mount_initial,
+                use_events_data=True,
+            )
+
+        events_content_layout.addWidget(content_container, 1)
 
         def switch_tab(index):
-            nonlocal table, events_subtab_current_index
+            nonlocal table, events_subtab_current_index, loading_overlay
+            from utils.pages.points_page_creator import PointsPageCreator
+
+            events_import_btn.setVisible(index == 1)
             for btn in tab_buttons:
                 btn.setChecked(False)
             tab_buttons[index].setChecked(True)
+            capsule = getattr(tab_container, "_capsule_bar", None)
+            if capsule is not None:
+                capsule.set_active_index(index, animated=True)
 
             old_idx = events_subtab_current_index
             while content_layout.count() > 0:
                 item = content_layout.takeAt(0)
                 widget = item.widget()
                 if widget:
+                    if hasattr(widget, '_main_table'):
+                        tab_table_cache[old_idx] = widget._main_table
+                    else:
+                        tab_table_cache[old_idx] = widget
                     widget.setParent(None)
-                    tab_table_cache[old_idx] = widget
 
             events_subtab_current_index = index
+            ctx_ref = getattr(page, "_points_list_ctx", None)
+            if isinstance(ctx_ref, dict):
+                ctx_ref["points_subtab_current_index"] = index
+                ctx_ref["loading_overlay"] = loading_overlay
 
-            tab_loading_overlay = TableLoadingOverlay(content_container)
+            loading_overlay = PointsPageCreator._ensure_loading_overlay(
+                content_container, loading_overlay
+            )
+            if isinstance(ctx_ref, dict):
+                ctx_ref["loading_overlay"] = loading_overlay
+            loading_overlay.set_message(
+                TableLoadingOverlay.message_for_tab_index(index)
+            )
+            loading_overlay.hide()
+            tab_loading_overlay = loading_overlay
+
             cached_tbl = tab_table_cache.get(index)
             if cached_tbl is not None:
                 table = cached_tbl
-                content_layout.addWidget(table)
+                container = table.get_action_column_container()
+                content_layout.addWidget(container)
                 _wire_events_table(
                     table,
                     tab_loading_overlay,
@@ -277,26 +370,55 @@ class EventsPageCreator:
                     delete_btn=delete_btn,
                     cancel_btn=cancel_btn,
                 )
+                tab_loading_overlay.hide()
                 return
 
-            table = create_table_for_tab(index, tab_loading_overlay)
-            tab_table_cache[index] = table
-            content_layout.addWidget(table)
-            _wire_events_table(
-                table,
-                tab_loading_overlay,
-                tab_index=index,
-                cached_hit=False,
-                events_content=events_content,
-                points_value_wrap=points_value_wrap,
-                common_actions_wrap=common_actions_wrap,
-                value_edit_widget=value_edit_widget,
-                save_btn=save_btn,
-                delete_btn=delete_btn,
-                cancel_btn=cancel_btn,
+            def _finish_switch(tab_data) -> None:
+                nonlocal table
+                try:
+                    _ = content_container.objectName()
+                except RuntimeError:
+                    return
+                table = create_table_for_tab(index, tab_loading_overlay, tab_data=tab_data)
+                tab_table_cache[index] = table
+                content_layout.addWidget(table.get_action_column_container())
+                _wire_events_table(
+                    table,
+                    tab_loading_overlay,
+                    tab_index=index,
+                    cached_hit=False,
+                    events_content=events_content,
+                    points_value_wrap=points_value_wrap,
+                    common_actions_wrap=common_actions_wrap,
+                    value_edit_widget=value_edit_widget,
+                    save_btn=save_btn,
+                    delete_btn=delete_btn,
+                    cancel_btn=cancel_btn,
+                )
+                tab_loading_overlay.hide()
+
+            sync_data = _load_db_tab_data(
+                file_path, ext, index, file_data_cache=file_data_cache
             )
+            if sync_data is not None:
+                _finish_switch(sync_data)
+            else:
+                tab_loading_overlay.show()
+                tab_loading_overlay.raise_()
+                _load_tab_data_async(index, _finish_switch)
 
         for i, btn in enumerate(tab_buttons):
             btn.clicked.connect(lambda _, idx=i: switch_tab(idx))
+
+        page._points_list_ctx = {
+            "points_content": events_content,
+            "content_container": content_container,
+            "content_layout": content_layout,
+            "tab_table_cache": tab_table_cache,
+            "file_data_cache": file_data_cache,
+            "points_subtab_current_index": events_subtab_current_index,
+            "switch_tab": switch_tab,
+            "loading_overlay": loading_overlay,
+        }
 
         page.layout.addWidget(events_content)

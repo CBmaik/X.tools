@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-import time
 from contextlib import contextmanager
 from typing import Iterator
 
 from utils.db_connection_pool import ConnectionPool
-from utils.tab_device_paths import TAB_DEVICES_DB_FILENAME, get_tab_devices_db_path
+from utils.tab_device_paths import get_tab_devices_db_path
 from utils.logger import global_logger
 from utils.path_manager import global_path_manager
 
@@ -249,11 +248,18 @@ class TabDeviceStore:
                 code TEXT DEFAULT '',
                 ts INTEGER DEFAULT 0,
                 expression TEXT DEFAULT '',
+                started INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
             )
             """
         )
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_device_id ON events(device_id)")
+        cursor.execute("PRAGMA table_info(events)")
+        event_cols = {str(row[1]).lower() for row in cursor.fetchall()}
+        if "started" not in event_cols:
+            cursor.execute(
+                "ALTER TABLE events ADD COLUMN started INTEGER NOT NULL DEFAULT 0"
+            )
 
         cursor.execute(
             """
@@ -429,6 +435,109 @@ class TabDeviceStore:
 
     def tab_db_exists(self) -> bool:
         return os.path.isfile(self.db_path)
+
+    def cleanup_orphan_rows(self) -> int:
+        """删除无对应 devices 行的子表孤儿数据，返回清理的 points 行数。"""
+        if not self.tab_db_exists():
+            return 0
+        self.ensure_schema()
+        removed = 0
+        with self.get_write_lock():
+            with self.connection() as conn:
+                cur = conn.execute(
+                    """
+                    DELETE FROM points
+                    WHERE device_id NOT IN (SELECT id FROM devices)
+                    """
+                )
+                removed = int(cur.rowcount or 0)
+                conn.execute(
+                    "DELETE FROM point_sync WHERE device_id NOT IN (SELECT id FROM devices)"
+                )
+                conn.execute(
+                    """
+                    DELETE FROM event_out_params WHERE event_id IN (
+                        SELECT id FROM events
+                        WHERE device_id NOT IN (SELECT id FROM devices)
+                    )
+                    """
+                )
+                conn.execute(
+                    "DELETE FROM events WHERE device_id NOT IN (SELECT id FROM devices)"
+                )
+                conn.execute(
+                    "DELETE FROM services WHERE device_id NOT IN (SELECT id FROM devices)"
+                )
+                try:
+                    conn.execute(
+                        "DELETE FROM param_config WHERE device_id NOT IN (SELECT id FROM devices)"
+                    )
+                except Exception:
+                    pass
+                conn.execute(
+                    "DELETE FROM device_stats WHERE device_id NOT IN (SELECT id FROM devices)"
+                )
+                conn.execute(
+                    "DELETE FROM migration_log WHERE device_id NOT IN (SELECT id FROM devices)"
+                )
+                conn.commit()
+        if removed:
+            global_logger.warning(
+                f"已清理 Tab 设备库孤儿测点 {removed} 条: {self.tab_title}"
+            )
+        return removed
+
+    def list_distinct_point_keys(self) -> list[str]:
+        """当前页签全部设备测点标识符去重列表（按 key 排序）。"""
+        if not self.tab_db_exists():
+            return []
+        self.ensure_schema()
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT key FROM points
+                WHERE key IS NOT NULL AND trim(key) != ''
+                ORDER BY key COLLATE NOCASE
+                """
+            ).fetchall()
+        out: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            key = str(row["key"] if row is not None else "").strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(key)
+        return out
+
+    def count_points_by_key(self, key: str) -> int:
+        """精确匹配 points.key 的行数。"""
+        point_key = str(key or "").strip()
+        if not point_key:
+            return 0
+        self.ensure_schema()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM points WHERE key = ?",
+                (point_key,),
+            ).fetchone()
+            return int(row["c"] if row is not None else 0)
+
+    def update_points_val_by_key(self, key: str, val: str) -> int:
+        """按标识符精确匹配，批量更新本 Tab 全部设备的配置值 val。返回更新行数。"""
+        point_key = str(key or "").strip()
+        if not point_key:
+            return 0
+        new_val = "" if val is None else str(val)
+        self.ensure_schema()
+        with self.get_write_lock():
+            with self.connection() as conn:
+                cur = conn.execute(
+                    "UPDATE points SET val = ? WHERE key = ?",
+                    (new_val, point_key),
+                )
+                conn.commit()
+                return int(cur.rowcount or 0)
 
     @staticmethod
     def is_legacy_device_file(file_name: str) -> bool:

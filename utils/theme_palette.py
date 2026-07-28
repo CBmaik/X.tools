@@ -15,7 +15,7 @@ _HEX_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("#0f1419", "#f5f7f7"),
     ("#1a1f26", "#ffffff"),
     ("#242b33", "#eef2f2"),
-    ("#2a3441", "transparent"),
+    ("#2a3441", "#e0e8e8"),  # border → light border-subtle（保留分割线可见）
     ("#151a21", "#ffffff"),
     ("#1a2129", "#f5f7f7"),
     ("#1e2630", "#ffffff"),
@@ -122,6 +122,9 @@ def transform_style_to_light(style: str) -> str:
         result = result.replace(dark.upper(), light)
     for dark, light in _WORD_REPLACEMENTS:
         result = result.replace(dark, light)
+    # 深色主题白箭头 → 浅色主题深色箭头（勿误伤已是 *_dark / *_light 的路径）
+    if "down_arrow_dark.svg" not in result and "down_arrow_light.svg" not in result:
+        result = result.replace("down_arrow.svg", "down_arrow_dark.svg")
     return result.replace(_ON_ACCENT_TEXT, "#FFFFFF")
 
 
@@ -143,23 +146,18 @@ STYLE_CATEGORIES: tuple[str, ...] = (
     "window",
     "tab",
     "button",
-    "dropdown",
-    "file_list",
     "publish_control",
     "form",
     "toggle_switch",
     "mqtt_page",
-    "other_page",
     "scrollbar",
     "confirm_dialog",
     "app_dialog",
     "mqtt_message_popup",
     "file_dialog",
-    "datetime_picker",
     "gateway_dialog",
     "model_import_dialog",
     "point_detail_dialog",
-    "service_detail_dialog",
     "subscribe_settings_dialog",
 )
 
@@ -330,7 +328,7 @@ def splitter_handle_stylesheet(*, vertical: bool = False) -> str:
     return f"""
         QSplitter::handle {{
             background-color: transparent;
-            {dim}: 4px;
+            {dim}: 2px;
             border: none;
         }}
         QSplitter::handle:hover {{
@@ -346,7 +344,7 @@ def splitter_handle_highlighted_stylesheet(*, vertical: bool = False) -> str:
     return f"""
         QSplitter::handle {{
             background-color: {highlighted};
-            {dim}: 4px;
+            {dim}: 2px;
             border: none;
         }}
         QSplitter::handle:hover {{

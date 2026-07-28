@@ -1,28 +1,42 @@
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit, QMenu
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QCursor, QAction
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit
+from PyQt6.QtCore import Qt, QEvent, pyqtSignal
+from PyQt6.QtGui import QCursor
 
 from components.common.icon_button import IconButton
+from components.common.inline_search_field import (
+    refresh_inline_search_field,
+    setup_inline_search_field,
+)
+from components.common_menu import CommonMenu
 from utils.left_container.layout_constants import LEFT_MARGIN_H
+from utils.qt_font_utils import ensure_positive_point_size
 from utils.theme_palette import surface_device_list
 from utils.theme_styles import (
     apply_themed_style,
-    device_list_menu_stylesheet,
     device_toolbar_icon_stylesheet,
-    device_toolbar_menu_stylesheet,
 )
+
 
 class FileListContainer(QWidget):
     """文件列表功能容器，包含搜索框、三个点菜单和新增按钮"""
     
     search_text_changed = pyqtSignal(str)
     
-    def __init__(self, parent=None, on_add_file_clicked=None, on_export_file_clicked=None,
-                 on_import_file_clicked=None, on_search=None, on_send_toggle=None):
+    def __init__(
+        self,
+        parent=None,
+        on_add_file_clicked=None,
+        on_export_file_clicked=None,
+        on_import_file_clicked=None,
+        on_batch_update_points_clicked=None,
+        on_search=None,
+        on_send_toggle=None,
+    ):
         super().__init__(parent)
         self.on_add_file_clicked = on_add_file_clicked
         self.on_export_file_clicked = on_export_file_clicked
         self.on_import_file_clicked = on_import_file_clicked
+        self.on_batch_update_points_clicked = on_batch_update_points_clicked
         self.on_search = on_search
         self.on_send_toggle = on_send_toggle
         self.menu = None
@@ -53,21 +67,17 @@ class FileListContainer(QWidget):
         buttons_layout.addWidget(self.send_btn)
         
         self.search_input = QLineEdit(self)
-        self.search_input.setPlaceholderText("搜索设备名称或devKey")
-        self.search_input.setFixedHeight(30)
-        self.search_input.setProperty("_theme_style_key", "inline_search_field")
         self.search_input.textChanged.connect(self._on_search_text_changed)
-        buttons_layout.addWidget(self.search_input, 1)
+        self.search_clear_btn = setup_inline_search_field(
+            self.search_input,
+            placeholder="搜索设备名称或devKey",
+            height=30,
+            min_width=None,
+            on_clear=self._on_clear_device_search,
+            block_text_changed=True,
+        )
 
-        self.search_clear_btn = QPushButton("×", self)
-        self.search_clear_btn.setFixedSize(30, 30)
-        self.search_clear_btn.setFlat(True)
-        self.search_clear_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.search_clear_btn.setVisible(False)
-        self.search_clear_btn.setToolTip("清空搜索")
-        self.search_clear_btn.setProperty("_theme_style_key", "inline_search_clear")
-        self.search_clear_btn.clicked.connect(self._on_clear_device_search)
-        buttons_layout.addWidget(self.search_clear_btn)
+        buttons_layout.addWidget(self.search_input, 1)
 
         self.menu_btn = QPushButton("⋮", self)
         self.menu_btn.setFixedSize(32, 32)
@@ -114,48 +124,56 @@ class FileListContainer(QWidget):
         self.setStyleSheet(f"background: {surface_device_list()};")
         self._refresh_send_btn_style()
         apply_themed_style(self.search_input, "inline_search_field")
-        apply_themed_style(self.search_clear_btn, "inline_search_clear")
         apply_themed_style(self.menu_btn, "device_toolbar_menu")
         apply_themed_style(self.add_file_btn, "device_toolbar_add")
+        refresh_inline_search_field(self.search_input)
 
     def _on_search_text_changed(self, text):
-        """搜索文本变化处理"""
-        if text and text.strip():
-            self.search_clear_btn.show()
-        else:
-            self.search_clear_btn.hide()
+        """搜索文本变化处理（清除按钮显隐由 attach_inline_clear 统一管理）"""
         if self.on_search:
             self.on_search(text)
         self.search_text_changed.emit(text)
 
     def _on_clear_device_search(self):
-        """清空设备搜索：与测点搜索一致，避免 blockSignals 期间不触发 textChanged 导致列表未刷新"""
-        self.search_input.blockSignals(True)
-        self.search_input.clear()
-        self.search_input.blockSignals(False)
-        self.search_clear_btn.hide()
+        """清空后的业务回调：clear 已由 helper 完成（block_text_changed）。"""
         if self.on_search:
             self.on_search("")
         self.search_text_changed.emit("")
     
     def show_menu(self):
-        """显示下拉菜单"""
-        self.menu = QMenu(self)
-        self.menu.setStyleSheet(device_list_menu_stylesheet())
-        
-        export_action = QAction("导出文件", self)
+        """显示下拉菜单（与设备卡片三点菜单同款）。"""
+        self.menu = CommonMenu(self)
         if self.on_export_file_clicked:
-            export_action.triggered.connect(self.on_export_file_clicked)
-        self.menu.addAction(export_action)
-        
-        import_action = QAction("导入文件", self)
+            self.menu.add_option("导出文件", self.on_export_file_clicked)
+        else:
+            self.menu.add_option("导出文件")
         if self.on_import_file_clicked:
-            import_action.triggered.connect(self.on_import_file_clicked)
-        self.menu.addAction(import_action)
-        
+            self.menu.add_option("导入文件", self.on_import_file_clicked)
+        else:
+            self.menu.add_option("导入文件")
+        self.menu.add_separator()
+        if self.on_batch_update_points_clicked:
+            self.menu.add_option("批量修改测点", self.on_batch_update_points_clicked)
+        else:
+            self.menu.add_option("批量修改测点")
         button_rect = self.menu_btn.geometry()
         menu_pos = self.mapToGlobal(button_rect.bottomLeft())
-        self.menu.exec(menu_pos)
+        self.menu.show_at(menu_pos)
+
+    def eventFilter(self, source, event):
+        menu = getattr(self, "menu", None)
+        if menu is not None and source is menu:
+            if event.type() == QEvent.Type.MouseMove:
+                action = menu.actionAt(event.pos())
+                if action is not None and not action.isSeparator():
+                    menu.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                else:
+                    menu.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            elif event.type() == QEvent.Type.Enter:
+                menu.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            elif event.type() == QEvent.Type.Leave:
+                menu.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+        return super().eventFilter(source, event)
     
     def update_file_count(self, count):
         """更新设备数量并刷新搜索框提示"""
@@ -164,6 +182,15 @@ class FileListContainer(QWidget):
             self.search_input.setPlaceholderText(f"搜索{count}个设备 - 名称或devKey")
         else:
             self.search_input.setPlaceholderText("搜索设备名称或devKey")
+
+    def set_import_export_busy(self, busy: bool) -> None:
+        """导入/导出进行中：禁用菜单与新建，避免重复操作。"""
+        try:
+            self.menu_btn.setEnabled(not busy)
+            self.add_file_btn.setEnabled(not busy)
+            self.search_input.setEnabled(not busy)
+        except RuntimeError:
+            pass
     
     def clear_search(self):
         """清空搜索框"""

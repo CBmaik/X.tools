@@ -195,7 +195,7 @@ class MqttAutoPublishMixin:
         else:
             delay_time = max(period_ms, 100)
 
-        handle = global_publish_scheduler.schedule_once(
+        global_publish_scheduler.schedule_once(
             self.tab_title,
             delay_time,
             lambda pm=period_ms: self._on_period_first_fire(pm),
@@ -296,7 +296,7 @@ class MqttAutoPublishMixin:
                     stats,
                     connected=self._is_client_connected(),
                 ):
-                    global_logger.debug(
+                    global_logger.warning(
                         f"周期组({period_ms}ms)跳过: publish 队列积压 "
                         f"depth={stats.get('queue_depth')} "
                         f"pending={stats.get('pending')}, tab={self.tab_title}"
@@ -316,8 +316,6 @@ class MqttAutoPublishMixin:
         try:
             if not self._can_publish_period_group(period_ms):
                 return
-            
-            self.last_publish_time = time.time()
             
             if not self.client or not self.client.is_connected():
                 period_timers = getattr(self, "period_timers", None)

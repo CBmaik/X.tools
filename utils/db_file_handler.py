@@ -1,7 +1,7 @@
 import os
 import sqlite3
 from contextlib import contextmanager
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 from utils.logger import global_logger
 from utils.path_manager import global_path_manager
 from utils.base_classes import BaseFileHandler
@@ -69,10 +69,18 @@ class DBFileHandler(BaseFileHandler):
                         type TEXT DEFAULT '',
                         code TEXT DEFAULT '',
                         ts INTEGER DEFAULT 0,
-                        expression TEXT DEFAULT ''
+                        expression TEXT DEFAULT '',
+                        started INTEGER NOT NULL DEFAULT 0
                     )
                 ''')
                 global_logger.debug("已为旧数据库文件创建 events 表")
+            else:
+                cursor.execute("PRAGMA table_info(events)")
+                event_columns = {str(row[1]).lower() for row in cursor.fetchall()}
+                if "started" not in event_columns:
+                    cursor.execute(
+                        "ALTER TABLE events ADD COLUMN started INTEGER NOT NULL DEFAULT 0"
+                    )
 
             # 检查并创建 event_out_params 表
             cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='event_out_params'")
@@ -192,9 +200,16 @@ class DBFileHandler(BaseFileHandler):
                 type TEXT DEFAULT '',
                 code TEXT DEFAULT '',
                 ts INTEGER DEFAULT 0,
-                expression TEXT DEFAULT ''
+                expression TEXT DEFAULT '',
+                started INTEGER NOT NULL DEFAULT 0
             )
         ''')
+        cursor.execute("PRAGMA table_info(events)")
+        _ev_cols = {str(row[1]).lower() for row in cursor.fetchall()}
+        if "started" not in _ev_cols:
+            cursor.execute(
+                "ALTER TABLE events ADD COLUMN started INTEGER NOT NULL DEFAULT 0"
+            )
 
         # 事件输出参数表
         cursor.execute('''
@@ -451,7 +466,8 @@ class DBFileHandler(BaseFileHandler):
                             'ts': int(row['ts']) if row['ts'] else 0,
                             'outParams': out_params,
                             '_name': str(row['_name']) if row['_name'] else '',
-                            'expression': str(row['expression']) if row['expression'] else ''
+                            'expression': str(row['expression']) if row['expression'] else '',
+                            'started': bool(int(row['started'] or 0)) if 'started' in row.keys() else False,
                         })
 
                 # 读取服务数据
@@ -692,14 +708,15 @@ class DBFileHandler(BaseFileHandler):
                     for item in updated_data:
                         # 插入事件主记录
                         cursor.execute('''
-                            INSERT INTO events (_name, type, code, ts, expression)
-                            VALUES (?, ?, ?, ?, ?)
+                            INSERT INTO events (_name, type, code, ts, expression, started)
+                            VALUES (?, ?, ?, ?, ?, ?)
                         ''', (
                             item.get('_name', ''),
                             item.get('eventType', item.get('type', '')),
                             item.get('identifier', item.get('code', '')),
                             int(item.get('ts', 0)),
-                            item.get('expression', '')
+                            item.get('expression', ''),
+                            1 if item.get('started', item.get('is_started', False)) else 0,
                         ))
                         
                         event_id = cursor.lastrowid
@@ -903,7 +920,7 @@ class DBFileHandler(BaseFileHandler):
                 elif table_name == 'events':
                     event_code = row_data.get('identifier', row_data.get('code', ''))
                     cursor.execute('''
-                        UPDATE events SET _name = ?, type = ?, code = ?, ts = ?, expression = ?
+                        UPDATE events SET _name = ?, type = ?, code = ?, ts = ?, expression = ?, started = ?
                         WHERE code = ? AND ts = ?
                     ''', (
                         row_data.get('_name', ''),
@@ -911,20 +928,22 @@ class DBFileHandler(BaseFileHandler):
                         event_code,
                         int(row_data.get('ts', 0)),
                         row_data.get('expression', ''),
+                        1 if row_data.get('started', row_data.get('is_started', False)) else 0,
                         event_code,
                         int(row_data.get('ts', 0))
                     ))
                     
                     if cursor.rowcount == 0:
                         cursor.execute('''
-                            INSERT INTO events (_name, type, code, ts, expression)
-                            VALUES (?, ?, ?, ?, ?)
+                            INSERT INTO events (_name, type, code, ts, expression, started)
+                            VALUES (?, ?, ?, ?, ?, ?)
                         ''', (
                             row_data.get('_name', ''),
                             row_data.get('eventType', row_data.get('type', '')),
                             event_code,
                             int(row_data.get('ts', 0)),
-                            row_data.get('expression', '')
+                            row_data.get('expression', ''),
+                            1 if row_data.get('started', row_data.get('is_started', False)) else 0,
                         ))
                         
                         event_id = cursor.lastrowid

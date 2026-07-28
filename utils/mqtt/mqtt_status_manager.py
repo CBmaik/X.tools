@@ -99,7 +99,14 @@ class MqttStatusManager(StateManager):
         self.left_container_manager.add_settings_button(self.subscribe_icon)
         self.left_container_manager.add_settings_button(self.mqtt_status_btn)
         self.left_container_manager.add_settings_button(self.settings_btn)
-    
+
+        # 若右侧容器已收起，补齐左上角收起态 chrome（MQTT 按钮创建较晚）
+        mw = getattr(self.left_container_manager, "main_window", None)
+        rpc = getattr(mw, "right_panel_collapse_manager", None) if mw is not None else None
+        refresh = getattr(rpc, "refresh_collapsed_chrome", None) if rpc is not None else None
+        if callable(refresh):
+            refresh()
+
     def init_connection_duration_timer(self):
         """初始化分层定时器"""
         from PyQt6.QtCore import QTimer
@@ -179,6 +186,7 @@ class MqttStatusManager(StateManager):
         for signal_name, handler in (
             ('connection_status_changed', self.on_mqtt_status_changed),
             ('file_list_updated', self.on_file_list_updated),
+            ('devices_created', self.on_devices_created),
             ('opt3_device_card_highlight', self.on_opt3_device_card_highlight),
         ):
             try:
@@ -233,6 +241,13 @@ class MqttStatusManager(StateManager):
                 self.update_mqtt_status_btn(status)
                 # 更新连接时长显示
                 self.update_connection_duration()
+                # 收起态顶栏页签胶囊圆点
+                lcm = self.left_container_manager
+                pill = getattr(lcm, "current_tab_pill", None) if lcm is not None else None
+                if pill is not None and pill.isVisible():
+                    refresh = getattr(lcm, "refresh_current_tab_pill", None)
+                    if callable(refresh):
+                        refresh()
 
             tab_state_manager = getattr(self.tab_manager, 'tab_state_manager', None)
             if tab_state_manager:
@@ -733,6 +748,36 @@ class MqttStatusManager(StateManager):
             from utils.logger import global_logger
             global_logger.error(f"处理文件列表更新信号失败: {e}", exc_info=True)
 
+    def on_devices_created(self, tab_title, card_tuples, job_id=0):
+        """opt=8 A1 增量设备卡片：分帧追加，禁止全表 load_files。"""
+        try:
+            from utils.logger import global_logger
+            from utils.mqtt.opt8_bulk_sync import is_opt8_job_current
+
+            if not card_tuples:
+                return
+            if job_id and not is_opt8_job_current(tab_title, int(job_id)):
+                global_logger.debug(
+                    f"忽略过期 devices_created: tab={tab_title} job_id={job_id}"
+                )
+                return
+            if not is_active_tab_title(self.tab_manager, tab_title):
+                return
+            lcm = self.left_container_manager
+            if lcm is None:
+                return
+            fl = getattr(lcm, "file_card_list", None)
+            dm = getattr(fl, "data_manager", None) if fl is not None else None
+            if dm is None:
+                return
+            if getattr(dm, "tab_title", None) != tab_title:
+                dm.tab_title = tab_title
+                dm.current_update_tab = tab_title
+            dm.append_items_chunked(card_tuples)
+        except Exception as e:
+            from utils.logger import global_logger
+            global_logger.error(f"处理 devices_created 失败: {e}", exc_info=True)
+
     def _refresh_tab_gateway_model(self, tab_title: str) -> None:
         """按页签 EdgeSync 格式刷新网关设备卡片的 Vega/Echo 前缀。"""
         if not tab_title or not self.left_container_manager:
@@ -810,6 +855,7 @@ class MqttStatusManager(StateManager):
             for signal_name, handler in (
                 ('connection_status_changed', self.on_mqtt_status_changed),
                 ('file_list_updated', self.on_file_list_updated),
+                ('devices_created', self.on_devices_created),
                 ('opt3_device_card_highlight', self.on_opt3_device_card_highlight),
             ):
                 try:

@@ -1,0 +1,8 @@
+{
+  "mode": "manual",
+  "loginUrl": "https://example.com/login",
+  "keepState": true,
+  "timeoutMs": 600000,
+  "successSelector": "",
+  "successUrl": ""
+}

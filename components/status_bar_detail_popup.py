@@ -8,24 +8,14 @@ from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QHideEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
-from utils.theme_palette import is_app_dark, text_primary
+from components.common.rounded_popup_shell import RoundedPopupShellMixin
+from utils.theme_palette import text_primary
 
 
 def _popup_surface_stylesheet() -> str:
-    from utils.glass_styles import glass_border, glass_fill, glass_highlight_border
+    from components.common.floating_menu_style import floating_menu_popup_host_qss
 
-    dark = is_app_dark()
-    bg = glass_fill(strong=True, dark=dark)
-    border = glass_border(strong=False, dark=dark)
-    top = glass_highlight_border(dark=dark)
-    return f"""
-    #statusBarDetailPopupRoot {{
-        background: {bg};
-        border: 1px solid {border};
-        border-top: 1px solid {top};
-        border-radius: 10px;
-    }}
-    """
+    return floating_menu_popup_host_qss("statusBarDetailPopupRoot")
 
 
 def refresh_status_bar_detail_theme() -> None:
@@ -95,7 +85,7 @@ class ClickableStatusLabel(QLabel):
         super().mousePressEvent(event)
 
 
-class StatusBarDetailPopup(QWidget):
+class StatusBarDetailPopup(RoundedPopupShellMixin, QWidget):
     def __init__(self, anchor: QWidget, html: str):
         super().__init__(None)
         self._anchor = anchor
@@ -103,6 +93,7 @@ class StatusBarDetailPopup(QWidget):
             Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+        self._init_rounded_shell()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
@@ -130,6 +121,7 @@ class StatusBarDetailPopup(QWidget):
 
     def _apply_surface_style(self) -> None:
         self.setStyleSheet(_popup_surface_stylesheet())
+        self.invalidate_rounded_shell()
 
     def apply_theme(self) -> None:
         self._apply_surface_style()

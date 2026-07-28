@@ -1,7 +1,6 @@
 import os
 import uuid
 from collections import OrderedDict
-from utils.config_manager import global_config_manager
 from utils.logger import global_logger
 from utils.sync_config_helper import get_first_loop_period_ms
 from utils.mqtt_engine.performance_config import file_reader_cache_max

@@ -8,6 +8,15 @@ from PyQt6.QtCore import QTimer
 class PointsTableLifecycleMixin:
     """资源清理与页面可见性（由 PointsTableCore 混入）。"""
 
+    def _sync_action_column_container(self):
+        """Sync action column container after data changes."""
+        container = getattr(self, '_action_column_container', None)
+        if container is not None:
+            try:
+                container.resync_geometry()
+            except RuntimeError:
+                pass
+
     def _stop_rebuild_index_timer(self) -> None:
         if self._rebuild_index_timer is None:
             return
@@ -63,13 +72,6 @@ class PointsTableLifecycleMixin:
             if ui_mgr is not None:
                 try:
                     ui_mgr.cleanup_pool()
-                except Exception:
-                    pass
-
-            prefetch = getattr(self, "_viewport_prefetch", None)
-            if prefetch is not None:
-                try:
-                    prefetch.invalidate()
                 except Exception:
                     pass
 
@@ -186,7 +188,15 @@ class PointsTableLifecycleMixin:
         global_publish_hydrator.invalidate_table(self)
         tab_title = getattr(self, "tab_title", None)
         if tab_title and file_name:
-            global_publish_hydrator.invalidate(tab_title, file_name)
+            if getattr(self, "is_event_data", False):
+                data_type = "event"
+            elif getattr(self, "is_service_data", False):
+                data_type = "service"
+            else:
+                data_type = "point"
+            global_publish_hydrator.invalidate(
+                tab_title, file_name, data_type=data_type
+            )
         self.points_data = list(points_data) if points_data else []
         self.original_data = self.points_data
         self.total_rows = len(self.points_data)
@@ -208,13 +218,6 @@ class PointsTableLifecycleMixin:
             except Exception:
                 pass
 
-        prefetch = getattr(self, "_viewport_prefetch", None)
-        if prefetch is not None:
-            try:
-                prefetch.invalidate()
-            except Exception:
-                pass
-
         if loading_overlay is not None:
             try:
                 self.render_completed.disconnect(loading_overlay.hide)
@@ -222,8 +225,32 @@ class PointsTableLifecycleMixin:
                 pass
             self.render_completed.connect(loading_overlay.hide)
             loading_overlay.show()
+            loading_overlay.raise_()
+            try:
+                from PyQt6.QtCore import QEventLoop
+                from PyQt6.QtWidgets import QApplication
 
-        self.fill_data(is_initial_load=True)
+                app = QApplication.instance()
+                if app is not None:
+                    app.processEvents(
+                        QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+                    )
+            except Exception:
+                pass
+
+        # 让 overlay 先完成一帧绘制，再挂载/刷新大数据，避免 spinner 停转
+        from PyQt6.QtCore import QTimer
+
+        def _deferred_fill() -> None:
+            if getattr(self, "_cleaned", False):
+                return
+            try:
+                self.fill_data(is_initial_load=True)
+                self._sync_action_column_container()
+            except RuntimeError:
+                return
+
+        QTimer.singleShot(0, _deferred_fill)
         return True
 
     def _ensure_realtime_event_mode_started(self):

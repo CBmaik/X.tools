@@ -11,6 +11,94 @@ DEFAULT_SYNC_CONFIG = [{"strategy": "loop", "param": 60000}]
 
 _DEFAULT_PERIOD_MS = 60000
 
+STRATEGY_LABELS = {
+    'loop': '周期',
+    'change': '变位',
+}
+
+
+def _format_loop_param_ms(param) -> str:
+    try:
+        ms = int(param)
+    except (TypeError, ValueError):
+        return ''
+    if ms >= 1000 and ms % 1000 == 0:
+        return f'{ms // 1000}s'
+    return f'{ms}ms'
+
+
+def _effective_sync_list(point: dict) -> list:
+    if not isinstance(point, dict):
+        return []
+    sync = point.get('sync')
+    if sync is None or (isinstance(sync, list) and len(sync) == 0):
+        rw = normalize_read_write(point)
+        if rw == 'w':
+            return []
+        return default_sync_for_read_write(rw)
+    if isinstance(sync, list):
+        return sync
+    return []
+
+
+def format_sync_for_table(point: dict) -> str:
+    """测点列表「上报策略」列单行展示文案。"""
+    if not isinstance(point, dict):
+        return '—'
+    sync_items = _effective_sync_list(point)
+    if not sync_items:
+        return '—'
+
+    parts: list[str] = []
+    for item in sync_items:
+        if not isinstance(item, dict):
+            continue
+        strategy = str(item.get('strategy', '') or '')
+        label = STRATEGY_LABELS.get(strategy, strategy or '—')
+        if strategy == 'loop':
+            param_text = _format_loop_param_ms(item.get('param'))
+            parts.append(f'{label} {param_text}'.strip() if param_text else label)
+        else:
+            parts.append(label)
+    return ' · '.join(parts) if parts else '—'
+
+
+def get_sync_tags(point: dict) -> list[dict]:
+    """返回上报策略的结构化标签列表，供委托层绘制彩色 Tag。
+
+    每项形如 {"tag": "周期", "color_key": "sync_loop", "suffix": "60s"}。
+    - tag: 彩色圆角标签内的文本（"周期"或"变位"）
+    - color_key: 颜色键（"sync_loop"或"sync_change"）
+    - suffix: 标签后显示的普通文本（如"60s"，变位策略为空字符串）
+    无策略（只写测点或 sync 为空）时返回空列表。
+    未知策略会被过滤（仅识别 loop / change）。
+    """
+    if not isinstance(point, dict):
+        return []
+    sync_items = _effective_sync_list(point)
+    if not sync_items:
+        return []
+
+    tags: list[dict] = []
+    for item in sync_items:
+        if not isinstance(item, dict):
+            continue
+        strategy = str(item.get('strategy', '') or '')
+        if strategy == 'loop':
+            param_text = _format_loop_param_ms(item.get('param'))
+            tags.append({
+                "tag": STRATEGY_LABELS["loop"],
+                "color_key": "sync_loop",
+                "suffix": param_text if param_text else "",
+            })
+        elif strategy == 'change':
+            tags.append({
+                "tag": STRATEGY_LABELS["change"],
+                "color_key": "sync_change",
+                "suffix": "",
+            })
+    return tags
+
 
 def normalize_read_write(point):
     """

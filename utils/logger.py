@@ -4,7 +4,7 @@ import time
 import threading
 import queue
 from logging.handlers import RotatingFileHandler
-from typing import Optional, Any, Callable
+from typing import Optional
 
 # 延迟导入路径管理器，避免循环依赖
 def _get_path_manager():

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from utils.design_tokens import color, font_stack, input_border_default, input_border_focus, primary_rgba, radius
+from utils.design_tokens import color, font_stack, input_border_default, primary_rgba, radius
 from utils.surface_styles import flat_combo_stylesheet, flat_input_stylesheet
 
 
@@ -14,9 +14,9 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     primary_hover = color("primary-hover", dark=True)
     on_primary = color("on-primary", dark=True)
     input_bg = color("input-bg", dark=True)
-    focus_bg = color("focus-ring-bg", dark=True)
+    color("focus-ring-bg", dark=True)
     r = radius("sm")
-    sel = primary_rgba(0.25, dark=True)
+    primary_rgba(0.25, dark=True)
     return {
         "label": f"color: {fg}; font-size: 14px; background: transparent; font-family: {font_stack('ui')};",
         "input": f"""background: {input_bg};

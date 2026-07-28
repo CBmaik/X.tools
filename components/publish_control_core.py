@@ -244,7 +244,6 @@ class PublishControlCore(PublishControlAbstract):
 
     def _finish_stop_publishing(self, timed_out: bool = False) -> None:
         from utils.logger import global_logger
-        from utils.mqtt import global_mqtt_manager
 
         self._stop_publish_timer.stop()
         current_tab_data = self._stop_wait_tab_data

@@ -36,6 +36,18 @@ class TableLoadingOverlay(QWidget):
         self.inner_container = inner_container
         self.apply_theme()
 
+    def set_message(self, text: str) -> None:
+        """更新遮罩提示文案（测点/事件/服务）。"""
+        self.label.setText(str(text or "").strip() or "正在加载数据...")
+
+    @staticmethod
+    def message_for_tab_index(tab_index: int) -> str:
+        if tab_index == 1:
+            return "正在加载事件数据..."
+        if tab_index == 2:
+            return "正在加载服务数据..."
+        return "正在加载测点数据..."
+
     def apply_theme(self) -> None:
         from utils.theme_styles import _apply_style_to_widget
 
@@ -74,7 +86,6 @@ class TableLoadingOverlay(QWidget):
                 self.inner_container.setGeometry(int(ix), int(iy), int(iw), int(ih))
 
     def paintEvent(self, event):
-        from utils.theme_palette import is_app_dark, surface_primary
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

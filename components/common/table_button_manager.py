@@ -49,130 +49,91 @@ class TableButtonManager:
         # 创建查看按钮（线性眼睛图标）
         from components.common.icon_button import IconButton
         
-        view_btn = IconButton(icon_type=IconButton.ICON_EYE, parent=self.table)
+        # Parent must match the table where the button is actually displayed
+        action_table = self.table._get_action_table() if hasattr(self.table, '_get_action_table') else self.table
+        view_btn = IconButton(icon_type=IconButton.ICON_EYE, parent=action_table)
         view_btn.setProperty("_theme_style_key", "table_action_icon")
         view_btn.apply_theme()
         button_layout.addWidget(view_btn)
-        
-        # 查看按钮点击事件 - 根据数据类型显示对应的详情弹窗
-        def show_detail():
-            try:
-                data_index = row
-                if hasattr(self.table, 'get_display_row_to_original_index'):
-                    data_index = self.table.get_display_row_to_original_index(row)
-                if (
-                    not hasattr(self.table, 'points_data')
-                    or not (0 <= data_index < len(self.table.points_data))
-                ):
-                    return
 
-                point_data = self.table.points_data[data_index]
-                is_event = getattr(self.table, 'is_event_data', False)
-                is_service = getattr(self.table, 'is_service_data', False)
+        view_btn.clicked.connect(lambda checked=False, r=row: self._open_detail_dialog(r, edit_mode=False))
 
-                parent = self._dialog_parent_widget()
-                if is_event:
-                    from components.dialogs.event_detail_dialog import EventDetailDialog
-                    dialog = EventDetailDialog(parent, point_data)
-
-                    def on_data_saved(saved_data):
-                        """处理弹窗保存的事件数据"""
-                        self._schedule_persist(
-                            lambda d: self._persist_event_data(row, d), saved_data
-                        )
-
-                    dialog.data_saved.connect(on_data_saved)
-                    dialog.exec()
-                elif is_service:
-                    from components.dialogs.service_detail_dialog import ServiceDetailDialog
-                    dialog = ServiceDetailDialog(
-                        parent, point_data.copy(), data_row_index=data_index
-                    )
-                    dialog._table = self.table
-
-                    def on_data_saved(saved_data):
-                        self._schedule_persist(
-                            lambda d: self._persist_service_data(row, d), saved_data
-                        )
-
-                    dialog.data_saved.connect(on_data_saved)
-                    dialog.exec()
-                else:
-                    from components.dialogs.point_detail_dialog import PointDetailDialog
-                    dialog = PointDetailDialog(parent, point_data)
-
-                    def on_data_saved(saved_data):
-                        """处理弹窗保存的数据"""
-                        self._schedule_persist(
-                            lambda d: self._persist_point_data(row, d), saved_data
-                        )
-
-                    dialog.data_saved.connect(on_data_saved)
-                    dialog.exec()
-
-            except Exception as e:
-                print(f"显示详情失败: {e}")
-        
-        view_btn.clicked.connect(show_detail)
-        
         # 创建编辑按钮
         edit_btn = self._create_button('编辑', 'table_action_link')
         button_layout.addWidget(edit_btn)
-        
-        # 编辑按钮点击事件
-        def start_edit():
+
+        edit_btn.clicked.connect(lambda checked=False, r=row: self._open_detail_dialog(r, edit_mode=True))
+
+        # 设置操作列固定宽度
+        self._set_action_column_width()
+
+    def _open_detail_dialog(self, row, *, edit_mode: bool = False) -> None:
+        """统一打开测点/事件/服务详情弹窗（查看或编辑）。"""
+        try:
             data_index = row
-            if hasattr(self.table, 'get_display_row_to_original_index'):
+            if hasattr(self.table, "get_display_row_to_original_index"):
                 data_index = self.table.get_display_row_to_original_index(row)
             if (
-                not hasattr(self.table, 'points_data')
+                not hasattr(self.table, "points_data")
                 or not (0 <= data_index < len(self.table.points_data))
             ):
                 return
 
-            is_event = getattr(self.table, 'is_event_data', False)
-            is_service = getattr(self.table, 'is_service_data', False)
-
+            is_event = getattr(self.table, "is_event_data", False)
+            is_service = getattr(self.table, "is_service_data", False)
             parent = self._dialog_parent_widget()
+            point_data = self.table.points_data[data_index]
+
             if is_event:
-                point_data = self.table.points_data[data_index]
                 from components.dialogs.event_detail_dialog import EventDetailDialog
+
                 dialog = EventDetailDialog(parent, point_data)
-
-                def on_data_saved(saved_data):
-                    self._schedule_persist(
-                        lambda d: self._persist_event_data(row, d), saved_data
+                dialog.data_saved.connect(
+                    lambda saved, r=row: self._schedule_persist(
+                        lambda d: self._persist_event_data(r, d), saved
                     )
-
-                dialog.data_saved.connect(on_data_saved)
-                dialog._enter_edit_mode()
+                )
+                if edit_mode:
+                    dialog._enter_edit_mode()
                 dialog.exec()
-            elif is_service:
-                point_data = self.table.points_data[data_index]
+                return
+
+            if is_service:
                 from components.dialogs.service_detail_dialog import ServiceDetailDialog
+
                 dialog = ServiceDetailDialog(
                     parent, point_data.copy(), data_row_index=data_index
                 )
                 dialog._table = self.table
-
-                def on_data_saved(saved_data):
-                    self._schedule_persist(
-                        lambda d: self._persist_service_data(row, d), saved_data
+                dialog.data_saved.connect(
+                    lambda saved, r=row: self._schedule_persist(
+                        lambda d: self._persist_service_data(r, d), saved
                     )
-
-                dialog.data_saved.connect(on_data_saved)
-                dialog._enter_edit_mode()
+                )
+                if edit_mode:
+                    dialog._enter_edit_mode()
                 dialog.exec()
-            else:
-                if hasattr(self.table, 'toggle_edit_mode'):
-                    if hasattr(self.table, 'total_rows') and row < self.table.total_rows:
+                return
+
+            # 测点：查看开详情弹窗；编辑走行内编辑模式（与旧行为一致）
+            if edit_mode:
+                if hasattr(self.table, "toggle_edit_mode"):
+                    if hasattr(self.table, "total_rows") and row < self.table.total_rows:
                         self.table.toggle_edit_mode(row, True)
-        
-        edit_btn.clicked.connect(start_edit)
-        
-        # 设置操作列固定宽度
-        self._set_action_column_width()
-    
+                return
+
+            from components.dialogs.point_detail_dialog import PointDetailDialog
+
+            dialog = PointDetailDialog(parent, point_data)
+            dialog.data_saved.connect(
+                lambda saved, r=row: self._schedule_persist(
+                    lambda d: self._persist_point_data(r, d), saved
+                )
+            )
+            dialog.exec()
+        except Exception as e:
+            print(f"显示详情失败: {e}")
+
     def _create_edit_mode_buttons(self, row, button_container, button_layout):
         """创建编辑模式的按钮"""
         self._clear_layout(button_layout)
@@ -238,34 +199,53 @@ class TableButtonManager:
                 widget.deleteLater()
     
     def _set_action_column_width(self):
-        """设置操作列固定宽度"""
-        if hasattr(self.table, 'is_event_data'):
-            action_col_index = 9 if self.table.is_event_data else (8 if getattr(self.table, 'is_service_data', False) else 7)
-            if hasattr(self.table, 'horizontalHeader'):
-                header = self.table.horizontalHeader()
-                if header:
-                    header.setSectionResizeMode(action_col_index, header.ResizeMode.Fixed)
-                    header.resizeSection(action_col_index, 170)
+        """设置操作列固定宽度（委托 UI 管理器，避免双实现）。"""
+        ui = getattr(self.table, "ui_manager", None)
+        if ui is not None and hasattr(ui, "_set_action_column_width"):
+            ui._set_action_column_width()
+            return
+        if not hasattr(self.table, "_get_action_table"):
+            return
+        from components.table.fixed_action_column_container import ACTION_COLUMN_WIDTH_PX
+
+        action_table = self.table._get_action_table()
+        action_col_index = self.table._action_column_index()
+        header = action_table.horizontalHeader()
+        if header:
+            header.setSectionResizeMode(action_col_index, header.ResizeMode.Fixed)
+            header.resizeSection(action_col_index, ACTION_COLUMN_WIDTH_PX)
+
+    def _ensure_action_button_container(self, row):
+        """保证操作列 widget 存在（跳转进编辑时视口可能尚未懒创建）。"""
+        getter = getattr(self.table, "get_action_widget", None)
+        button_container = getter(row) if callable(getter) else None
+        if button_container is not None:
+            return button_container
+        ui = getattr(self.table, "ui_manager", None)
+        ensure = getattr(ui, "ensure_action_buttons", None) if ui is not None else None
+        if callable(ensure):
+            try:
+                ensure(row, force=True)
+            except Exception:
+                return None
+            return getter(row) if callable(getter) else None
+        return None
 
     def update_buttons_to_edit_mode(self, row):
         """更新按钮为编辑模式"""
-        if hasattr(self.table, 'is_event_data'):
-            action_col_index = 9 if self.table.is_event_data else (8 if getattr(self.table, 'is_service_data', False) else 7)
-            button_container = self.table.cellWidget(row, action_col_index)
-            if button_container:
-                button_layout = button_container.layout().itemAt(0).layout()
-                if button_layout:
-                    self.create_buttons(row, button_container, button_layout, 'edit')
+        button_container = self._ensure_action_button_container(row)
+        if button_container:
+            button_layout = button_container.layout().itemAt(0).layout()
+            if button_layout:
+                self.create_buttons(row, button_container, button_layout, 'edit')
 
     def update_buttons_to_view_mode(self, row):
         """更新按钮为查看模式"""
-        if hasattr(self.table, 'is_event_data'):
-            action_col_index = 9 if self.table.is_event_data else (8 if getattr(self.table, 'is_service_data', False) else 7)
-            button_container = self.table.cellWidget(row, action_col_index)
-            if button_container:
-                button_layout = button_container.layout().itemAt(0).layout()
-                if button_layout:
-                    self.create_buttons(row, button_container, button_layout, 'view')
+        button_container = self._ensure_action_button_container(row)
+        if button_container:
+            button_layout = button_container.layout().itemAt(0).layout()
+            if button_layout:
+                self.create_buttons(row, button_container, button_layout, 'view')
     
     def _persist_point_data(self, row, saved_data):
         """

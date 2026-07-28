@@ -133,64 +133,18 @@ class JsonEditorWidget(QWidget):
         # 添加到主布局
         self.layout.addWidget(self.bottom_json_area)
         
-        # 初始化滚动条管理
+        # 初始化自定义滚动条（自动显隐由 CustomScrollBar 负责）
         self._init_scrollbar_management()
 
         # 与 setPlainText('') 一致，便于首次 set_text('') 等重复写入走指纹短路
         self._update_plain_sync_from_known_text('')
 
     def _init_scrollbar_management(self):
-        """初始化滚动条管理"""
-        # 滚动条显隐相关初始化
-        self.log_is_hovered = [False]
-        self.log_auto_hide_timer = QTimer(self)
-        self.log_auto_hide_timer.setSingleShot(True)
-        self.log_auto_hide_timer.setInterval(config.SCROLLBAR_HIDE_DELAY)  # ✅ 使用配置常量
-        
-        # 显示滚动条
-        def show_scrollbars():
-            self.json_editor.verticalScrollBar().show()
-            self.json_editor.horizontalScrollBar().show()
-        
-        # 隐藏滚动条（如果合适）
-        def hide_scrollbars_if_needed():
-            if not self.log_is_hovered[0]:
-                self.json_editor.verticalScrollBar().hide()
-                self.json_editor.horizontalScrollBar().hide()
-        
-        # 保存QWidget类的原始事件处理方法
-        original_enter_event = QWidget.enterEvent
-        original_leave_event = QWidget.leaveEvent
-        
-        # 鼠标进入事件处理 - 绑定到当前widget
-        def log_enter_event(event):
-            self.log_is_hovered[0] = True
-            show_scrollbars()
-            # 调用QWidget类的原始事件处理方法
-            original_enter_event(self, event)
-        
-        # 鼠标离开事件处理 - 绑定到当前widget
-        def log_leave_event(event):
-            self.log_is_hovered[0] = False
-            self.log_auto_hide_timer.start()  # 启动自动隐藏定时器
-            # 调用QWidget类的原始事件处理方法
-            original_leave_event(self, event)
-        
-        # 自动隐藏定时器处理
-        def on_auto_hide_timer_triggered():
-            hide_scrollbars_if_needed()
-        
-        # 替换事件处理方法
-        self.enterEvent = log_enter_event
-        self.leaveEvent = log_leave_event
-        
-        # 连接信号
-        self.log_auto_hide_timer.timeout.connect(on_auto_hide_timer_triggered)
-        
-        # 初始隐藏滚动条
-        self.json_editor.verticalScrollBar().hide()
-        self.json_editor.horizontalScrollBar().hide()
-        
+        """安装项目 CustomScrollBar，替代原生条 + 手工显隐。"""
+        from components.scrollbar_helper import install_custom_scrollbars
+
+        install_custom_scrollbars(self.json_editor)
+
     def setup_connections(self):
         # 创建防抖定时器
         self.validation_timer = QTimer()

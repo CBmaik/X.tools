@@ -23,6 +23,15 @@ class PointsTableSortManager:
         self.sort_state_mgr = None
         self._rebuild_timer = None  # 用于跟踪延迟重建的定时器（防止竞态条件）
 
+    def _sync_action_column_container(self):
+        """Sync action column container after data changes."""
+        container = getattr(self.table, '_action_column_container', None)
+        if container is not None:
+            try:
+                container.resync_geometry()
+            except RuntimeError:
+                pass
+
     def sort_by_column(self, column):
         """按指定列排序（主入口方法）
 
@@ -229,6 +238,7 @@ class PointsTableSortManager:
             # 6. 重新渲染表格（启动恢复排序时可跳过，由首帧 fill_data 统一绘制）
             if not skip_fill_data:
                 self.table.fill_data(is_initial_load=True)
+                self._sync_action_column_container()
 
             # 7. 通知实时更新系统重建索引
             self.table._schedule_index_rebuild()

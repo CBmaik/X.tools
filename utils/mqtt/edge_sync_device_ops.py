@@ -1,12 +1,23 @@
 """EdgeSync device DB file create/update helpers."""
 
 import os
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from utils.async_utils import run_async
 from utils.file_handler import global_file_handler
 from utils.logger import global_logger
 from utils.path_manager import global_path_manager
+
+# 与 DataManager / list_devices 一致的 8 元组卡片
+CardTuple = Tuple[str, int, int, int, str, str, bool, int]
+
+
+def _first_nonempty_str(*candidates) -> str:
+    for value in candidates:
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
 
 
 def extract_device_info(device):
@@ -19,11 +30,21 @@ def extract_device_info(device):
     Returns:
         tuple: (device_key, dev_sn, param_data)
     """
-    cloud_info = device.get('cloud', {})
-    hardware_info = device.get('hardware', {})
+    if not isinstance(device, dict):
+        device = {}
+    cloud_info = device.get('cloud', {}) if isinstance(device.get('cloud'), dict) else {}
+    hardware_info = (
+        device.get('hardware', {}) if isinstance(device.get('hardware'), dict) else {}
+    )
 
-    device_key = cloud_info.get('deviceKey', '')
-    dev_sn = hardware_info.get('sn', '')
+    device_key = str(cloud_info.get('deviceKey', '') or '').strip()
+    # 兼容多种 SN 字段名，避免 opt=8 载荷字段差异导致未落库
+    dev_sn = _first_nonempty_str(
+        hardware_info.get('sn'),
+        hardware_info.get('devSn'),
+        hardware_info.get('serialNumber'),
+        device.get('devSn'),
+    )
 
     param_data = {
         "protocol": hardware_info.get('protocol', 'ModbusRTU'),
@@ -45,6 +66,20 @@ def extract_device_info(device):
         param_data["custom"] = mac_address
 
     return device_key, dev_sn, param_data
+
+
+def build_edge_sync_card_tuple(file_name: str, device_key: str, dev_sn: str = "") -> CardTuple:
+    """构造新建设备的左侧卡片 8 元组（测点计数后续懒加载回填）。"""
+    return (
+        str(file_name or ""),
+        0,
+        0,
+        0,
+        str(device_key or ""),
+        str(dev_sn or ""),
+        False,
+        1,
+    )
 
 
 def create_file_from_device(device, client_id):
@@ -70,7 +105,7 @@ def create_file_from_device(device, client_id):
 
         if not os.path.exists(tab_folder):
             os.makedirs(tab_folder, exist_ok=True)
-            global_logger.info(f"创建目录: {tab_folder}，客户端ID: {client_id}")
+            global_logger.debug(f"创建目录: {tab_folder}，客户端ID: {client_id}")
 
         file_name = f"edge-sync-{device_key}"
         file_path = os.path.join(tab_folder, f"{file_name}.db")
@@ -79,7 +114,7 @@ def create_file_from_device(device, client_id):
             client_id, file_path, device_key, dev_sn, param_data
         )
         if success:
-            global_logger.info(f"创建DB格式文件成功: {file_path}，客户端ID: {client_id}")
+            global_logger.debug(f"创建DB格式文件成功: {file_path}，客户端ID: {client_id}")
             return True
         global_logger.error(f"创建DB格式文件失败: {file_path}，客户端ID: {client_id}")
         return False
@@ -89,29 +124,12 @@ def create_file_from_device(device, client_id):
 
 
 def create_file_from_device_async(device, client_id, callback: Optional[Callable[[bool], None]] = None) -> None:
-    """
-    异步根据设备信息创建文件
-    
-    Args:
-        device: 设备信息
-        client_id: 客户端ID
-        callback: 回调函数，接收创建结果（bool）
-    """
+    """异步根据设备信息创建文件"""
     run_async(create_file_from_device, device, client_id, callback=callback)
 
 
 def update_file_from_device(file_path, device, client_id):
-    """
-    根据设备信息更新现有文件
-
-    Args:
-        file_path: 文件路径
-        device: 设备信息
-        client_id: 客户端ID
-
-    Returns:
-        bool: 更新是否成功
-    """
+    """根据设备信息更新现有文件"""
     try:
         device_key, dev_sn, param_data = extract_device_info(device)
 
@@ -121,7 +139,7 @@ def update_file_from_device(file_path, device, client_id):
 
         success = global_file_handler.update_file_info(file_path, file_path, device_key, dev_sn, param_data)
         if success:
-            global_logger.info(f"更新文件成功: {file_path}，客户端ID: {client_id}")
+            global_logger.debug(f"更新文件成功: {file_path}，客户端ID: {client_id}")
             return True
         global_logger.error(f"更新文件失败: {file_path}，客户端ID: {client_id}")
         return False
@@ -131,30 +149,32 @@ def update_file_from_device(file_path, device, client_id):
 
 
 def update_file_from_device_async(file_path, device, client_id, callback: Optional[Callable[[bool], None]] = None) -> None:
-    """
-    异步根据设备信息更新现有文件
-    
-    Args:
-        file_path: 文件路径
-        device: 设备信息
-        client_id: 客户端ID
-        callback: 回调函数，接收更新结果（bool）
-    """
+    """异步根据设备信息更新现有文件"""
     run_async(update_file_from_device, file_path, device, client_id, callback=callback)
+
+
+def emit_devices_created(handler, client_id, card_tuples, job_id: int = 0) -> None:
+    """向主线程发射增量设备卡片（QueuedConnection）。"""
+    if not card_tuples:
+        return
+    try:
+        from utils.mqtt.opt8_bulk_sync import is_opt8_job_current
+
+        if job_id and not is_opt8_job_current(client_id, job_id):
+            return
+        emit = getattr(handler, "devices_created", None)
+        if emit is not None:
+            emit.emit(client_id, list(card_tuples), int(job_id or 0))
+    except Exception as e:
+        global_logger.error(
+            f"发射 devices_created 失败: {e}，客户端ID: {client_id}", exc_info=True
+        )
 
 
 def refresh_edge_sync_file_list(
     handler, client_id, *, force_reload=False, incremental=False
 ):
-    """
-    刷新文件列表
-
-    Args:
-        handler: MqttEdgeSyncHandler 实例（用于发射 file_list_updated）
-        client_id: 客户端ID
-        force_reload: True 时强制重新加载（最终刷新）
-        incremental: True 时 debounce 合并刷新，不 reset 卡片池
-    """
+    """刷新文件列表（发射 file_list_updated）。"""
     try:
         from utils.file_info_cache import global_file_info_cache
         from utils.mqtt.opt8_bulk_sync import is_opt8_bulk_sync_active
@@ -168,7 +188,7 @@ def refresh_edge_sync_file_list(
             except Exception as notify_e:
                 global_logger.debug(f"Edge 同步后通知 MQTT 设备源变更失败: {notify_e}")
 
-        global_logger.info(
+        global_logger.debug(
             f"发射文件列表更新信号，客户端ID: {client_id}，"
             f"force_reload={force_reload}，incremental={incremental}"
         )

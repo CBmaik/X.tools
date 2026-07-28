@@ -5,20 +5,20 @@
 
 from __future__ import annotations
 
-from utils.design_tokens import color, font_stack, primary_rgba, radius
+from utils.design_tokens import color, primary_rgba, radius
 
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
     fg = color("foreground", dark=True)
-    muted = color("muted", dark=True)
+    color("muted", dark=True)
     elevated = color("surface-elevated", dark=True)
-    border = color("border", dark=True)
-    primary = color("primary", dark=True)
-    primary_hover = color("primary-hover", dark=True)
-    on_primary = color("on-primary", dark=True)
+    color("border", dark=True)
+    color("primary", dark=True)
+    color("primary-hover", dark=True)
+    color("on-primary", dark=True)
     focus_bg = color("focus-ring-bg", dark=True)
-    r = radius("sm")
+    radius("sm")
     return {
             'settings': f"""QPushButton {{
             background: transparent;
@@ -45,6 +45,37 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
         QPushButton:hover {{
             background: {elevated};
             color: {fg};
+        }}""",
+            # 侧栏切换：紧凑命中区 + 悬停圆角，避免 40px 大方底
+            'sidebar_menu': f"""QPushButton {{
+            background: transparent;
+            border: none;
+            font-size: 14px;
+            color: {fg};
+            text-align: center;
+            padding: 0px;
+            border-radius: 4px;
+        }}
+        QPushButton:pressed {{
+            background: {elevated};
+            color: {fg};
+            border-radius: 4px;
+        }}
+        QPushButton:focus {{
+            outline: none;
+            background: transparent;
+            color: {fg};
+        }}
+        QPushButton:focus-visible {{
+            outline: none;
+            background: {focus_bg};
+            color: {fg};
+            border-radius: 4px;
+        }}
+        QPushButton:hover {{
+            background: {elevated};
+            color: {fg};
+            border-radius: 4px;
         }}""",
             'settings_active': """QPushButton {
             background: rgba(255, 255, 255, 0.1);
@@ -233,7 +264,8 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
             background: transparent;
             border: none;
             border-radius: 3px;
-            padding: 0px;
+            padding: 0;
+            margin: 0;
             font-size: 16px;
             color: rgba(255, 255, 255, 0.65);
             text-align: center;

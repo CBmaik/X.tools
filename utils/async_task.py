@@ -171,7 +171,8 @@ class AsyncLoadHistoryTask(AsyncTask):
                  page_size: int = 100,
                  search_text: str = '',
                  start_time: Optional[float] = None,
-                 end_time: Optional[float] = None):
+                 end_time: Optional[float] = None,
+                 data_type: str = "point"):
         """
         初始化异步加载历史数据任务
         
@@ -185,6 +186,7 @@ class AsyncLoadHistoryTask(AsyncTask):
             search_text: 搜索文本，默认空
             start_time: 开始时间戳，默认None
             end_time: 结束时间戳，默认None
+            data_type: 发布分区 point|event|service
         """
         super().__init__(signal)
         self.tab_title = tab_title
@@ -195,6 +197,9 @@ class AsyncLoadHistoryTask(AsyncTask):
         self.search_text = search_text
         self.start_time = start_time
         self.end_time = end_time
+        from utils.publish_scope import normalize_publish_data_type
+
+        self.data_type = normalize_publish_data_type(data_type)
         self._filter_key = (
             tab_title,
             file_name,
@@ -202,18 +207,24 @@ class AsyncLoadHistoryTask(AsyncTask):
             (search_text or ""),
             start_time,
             end_time,
+            self.data_type,
         )
 
     def _run(self) -> None:
         """执行异步加载历史数据任务"""
-        global_logger.debug(f"开始加载历史数据: {self.tab_title} - {self.file_name} - {self.point_key}")
+        global_logger.debug(
+            f"开始加载历史数据: {self.tab_title} - {self.file_name} - "
+            f"{self.point_key} (data_type={self.data_type})"
+        )
         try:
             from utils.publish_scope import PublishScope
             from utils import publish_read_service as publish_read
             from utils.tab_device_paths import normalize_device_file_name
 
             scope = PublishScope.from_parts(
-                self.tab_title, normalize_device_file_name(self.file_name)
+                self.tab_title,
+                normalize_device_file_name(self.file_name),
+                data_type=self.data_type,
             )
             series = publish_read.collect_point_history_series(
                 scope,
@@ -462,6 +473,7 @@ class AsyncTaskManager:
         search_text: str = '',
         start_time: Optional[float] = None,
         end_time: Optional[float] = None,
+        data_type: str = "point",
     ) -> None:
         self.submit_task(
             AsyncLoadHistoryTask(
@@ -474,6 +486,7 @@ class AsyncTaskManager:
                 search_text,
                 start_time,
                 end_time,
+                data_type=data_type,
             )
         )
 

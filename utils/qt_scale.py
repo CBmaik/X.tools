@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
 
 from utils.qt_dpi_bootstrap import ui_scale_mode
 
@@ -56,15 +55,3 @@ def scaled(value: int | float, widget=None, *, minimum: int | None = None) -> in
 
 def status_bar_height(widget=None) -> int:
     return scaled(22, widget, minimum=22)
-
-
-def compute_show_log_toggle_y(
-    *,
-    container_height: int,
-    label_height: int,
-    status_bar_height_px: int,
-    margin: int = 6,
-) -> int:
-    """「显示日志」pill 的 Y 坐标，保证位于状态栏上方。"""
-    y = container_height - status_bar_height_px - label_height - margin
-    return max(0, y)

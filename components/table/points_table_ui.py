@@ -1,26 +1,13 @@
-from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget, QTableWidgetItem, QPushButton
+from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget, QPushButton
 from PyQt6.QtCore import Qt
 from components.common.table_button_manager import TableButtonManager
 from components.table.checkbox_indicator import (
-    CHECKBOX_INDICATOR_SIZE,
     CHECKBOX_STYLE,
 )
+from components.toggle_switch import ToggleSwitch
+from utils.theme_styles import add_row_button_stylesheet
 
-ADD_BUTTON_STYLE = """QPushButton {
-                background: transparent;
-                color: #0D9488;
-                border: none;
-                border-radius: 4px;
-                padding: 4px 12px;
-                font-size: 12px;
-                min-height: 24px;
-            }
-            QPushButton:hover {
-                background: rgba(13, 148, 136, 0.1);
-            }
-            QPushButton:pressed {
-                background: rgba(13, 148, 136, 0.2);
-            }"""
+ADD_BUTTON_STYLE = add_row_button_stylesheet()
 
 
 class PointsTableUI:
@@ -236,8 +223,7 @@ class PointsTableUI:
             self.table.setCellWidget(row, 0, None)
 
         # 清理按钮容器
-        action_col_index = 9 if self.table.is_event_data else (8 if self.table.is_service_data else 7)
-        self.table.setCellWidget(row, action_col_index, None)
+        self.table.set_action_widget(row, None)
 
     def _precreate_component_pools(self, pool_size=200):
         """预创建复选框组件池（性能优化）"""
@@ -271,29 +257,58 @@ class PointsTableUI:
     
     def _update_add_button_row(self):
         """更新添加按钮行
-        
+
         该方法负责在表格的最后一行显示新增按钮，确保新增按钮始终位于表格的末尾。
         """
         add_row = self.table.get_display_row_count()
-        
+
         # 确保表格行数足够容纳添加按钮行
         if self.table.rowCount() <= add_row:
             self.table.setRowCount(add_row + 1)
-        
+
         # 清空添加按钮行（通过 compat API 解除 indexWidget，避免对已销毁对象 deleteLater）
         for col in range(self.table.columnCount()):
             self.table.setCellWidget(add_row, col, None)
             self.table.setItem(add_row, col, None)
-        
-        # 确定操作列的索引，根据数据类型不同而不同（偏移+1）
-        action_col_index = 9 if self.table.is_event_data else (8 if self.table.is_service_data else 7)
-        
+
         # 创建并添加新增按钮
-        self._create_add_button(add_row, action_col_index)
+        self._create_add_button(add_row)
         if not self.table.is_event_data:
             self.table.setRowHeight(add_row, getattr(self.table, 'ROW_HEIGHT', 50))
-        # 确保操作列宽度足够容纳按钮
         self._set_action_column_width()
+
+    def ensure_add_button_row(self) -> None:
+        """确保末尾「添加」行操作列存在（双表重建/modelReset 后可能丢失）。"""
+        if getattr(self.table, '_cleaned', False):
+            return
+        try:
+            if not self.table.utils._is_object_alive():
+                return
+        except Exception:
+            return
+        if hasattr(self.table, 'is_in_search_mode') and self.table.is_in_search_mode():
+            return
+
+        add_row = self.table.get_display_row_count()
+        if add_row < 0:
+            return
+        if self.table.rowCount() <= add_row:
+            self.table.setRowCount(add_row + 1)
+
+        try:
+            existing = self.table.get_action_widget(add_row)
+            if existing is not None and self._is_widget_alive(existing):
+                # 已有存活 widget 时视为添加按钮已挂载（避免滚动路径反复重建）
+                return
+        except RuntimeError:
+            pass
+
+        self._create_add_button(add_row)
+        if not getattr(self.table, 'is_event_data', False):
+            try:
+                self.table.setRowHeight(add_row, getattr(self.table, 'ROW_HEIGHT', 50))
+            except RuntimeError:
+                pass
 
     def ensure_action_buttons(self, row, force: bool = False):
         """为指定行挂载操作列 widget（仅可视区按需创建）。"""
@@ -304,24 +319,132 @@ class PointsTableUI:
                 return
         except Exception:
             return
-        action_col_index = 9 if self.table.is_event_data else (8 if self.table.is_service_data else 7)
         if not force:
             try:
-                existing = self.table.cellWidget(row, action_col_index)
+                existing = self.table.get_action_widget(row)
                 if existing is not None and self._is_widget_alive(existing):
-                    idx = self.table.model().index(row, action_col_index) if self.table.model() else None
-                    if idx is not None and idx.isValid():
-                        live = self.table.indexWidget(idx)
-                        if live is existing:
-                            return
+                    self.ensure_event_started_switch(row)
+                    return
             except RuntimeError:
                 return
         else:
             try:
-                self.table.setCellWidget(row, action_col_index, None)
+                self.table.set_action_widget(row, None)
             except RuntimeError:
                 return
         self._create_action_buttons(row)
+        self.ensure_event_started_switch(row, force=force)
+
+    def ensure_event_started_switch(self, row, force: bool = False):
+        """事件表「是否发布」列：挂载开关；开启写测点配置值并落库 started。"""
+        if not getattr(self.table, 'is_event_data', False):
+            return
+        if getattr(self.table, '_cleaned', False):
+            return
+        col = getattr(self.table, '_event_started_column_index', lambda: -1)()
+        if col < 0:
+            return
+        total = getattr(self.table, 'total_rows', 0)
+        if hasattr(self.table, 'get_display_row_count'):
+            try:
+                total = self.table.get_display_row_count()
+            except Exception:
+                pass
+        if row < 0 or row >= total:
+            return
+
+        if not force:
+            try:
+                existing = self.table.cellWidget(row, col)
+                if existing is not None and self._is_widget_alive(existing):
+                    return
+            except RuntimeError:
+                return
+        else:
+            try:
+                self.table.setCellWidget(row, col, None)
+            except RuntimeError:
+                return
+
+        started = False
+        try:
+            point = None
+            getter = getattr(self.table, 'get_point_for_display_row', None)
+            if callable(getter):
+                point = getter(row)
+            if not isinstance(point, dict):
+                data = getattr(self.table, 'points_data', None) or []
+                if 0 <= row < len(data):
+                    point = data[row]
+            if isinstance(point, dict):
+                raw = point.get('started', point.get('is_started', False))
+                started = bool(raw) and str(raw).strip().lower() not in ('0', 'false', 'no', 'off')
+        except Exception:
+            started = False
+
+        container = QWidget(self.table)
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        switch = ToggleSwitch(container)
+        switch.is_on = started
+        switch.setProperty('event_started_row', row)
+
+        def _on_started_changed(is_on: bool, _row=row, _switch=switch):
+            point = None
+            try:
+                getter = getattr(self.table, 'get_point_for_display_row', None)
+                if callable(getter):
+                    point = getter(_row)
+                if not isinstance(point, dict):
+                    data = getattr(self.table, 'points_data', None) or []
+                    if 0 <= _row < len(data):
+                        point = data[_row]
+            except Exception:
+                point = None
+            if not isinstance(point, dict):
+                try:
+                    _switch.blockSignals(True)
+                    _switch.is_on = False
+                finally:
+                    _switch.blockSignals(False)
+                return
+
+            from utils.mqtt.event_publish_toggle import handle_event_publish_toggled
+
+            try:
+                final_on = handle_event_publish_toggled(self.table, point, bool(is_on))
+            except Exception as e:
+                from utils.logger import global_logger
+                global_logger.error(f"事件是否发布开关处理失败: {e}", exc_info=True)
+                final_on = False
+            try:
+                if not self._is_widget_alive(_switch):
+                    return
+            except Exception:
+                return
+            if bool(final_on) != bool(_switch.is_on):
+                try:
+                    _switch.blockSignals(True)
+                    _switch.is_on = bool(final_on)
+                finally:
+                    try:
+                        _switch.blockSignals(False)
+                    except RuntimeError:
+                        pass
+
+        try:
+            switch.state_changed.connect(_on_started_changed)
+        except Exception:
+            pass
+
+        layout.addWidget(switch)
+        try:
+            self.table.setCellWidget(row, col, container)
+        except RuntimeError:
+            return
 
     def _fill_row_data(self, row, point):
         """填充单行：Model/View 下由 model 渲染数据列，此处仅挂载操作列。"""
@@ -329,10 +452,10 @@ class PointsTableUI:
             return
         if row not in getattr(self.table, 'editing_rows', set()):
             self.ensure_action_buttons(row)
+            self.ensure_event_started_switch(row)
 
     def _create_action_buttons(self, row):
         """创建操作列按钮"""
-        # 创建按钮容器
         button_container = QWidget()
         main_layout = QVBoxLayout(button_container)
         main_layout.setContentsMargins(0, 0, 0, 0)
@@ -344,13 +467,9 @@ class PointsTableUI:
         button_layout.setSpacing(8)
         main_layout.addLayout(button_layout)
 
-        # 初始为非编辑模式
         self.create_buttons(row, button_container, button_layout)
 
-        # 根据数据类型设置不同的操作列索引（偏移+1）
-        action_col_index = 9 if self.table.is_event_data else (8 if self.table.is_service_data else 7)
-        # 将按钮容器添加到操作列
-        self.table.setCellWidget(row, action_col_index, button_container)
+        self.table.set_action_widget(row, button_container)
     
     def _set_row_heights(self, explicit_range=None):
         """设置表格行高（优化：只处理可视区域，减少布局计算量）
@@ -405,39 +524,35 @@ class PointsTableUI:
     
     def _set_action_column_width(self):
         """设置操作列固定宽度"""
-        action_col_index = 9 if self.table.is_event_data else (8 if self.table.is_service_data else 7)
-        self.table.horizontalHeader().setSectionResizeMode(action_col_index, self.table.horizontalHeader().ResizeMode.Fixed)
-        self.table.horizontalHeader().resizeSection(action_col_index, 170)
-    
-    def _create_add_button(self, row, col):
+        from components.table.fixed_action_column_container import ACTION_COLUMN_WIDTH_PX
+
+        action_table = self.table._get_action_table()
+        action_col_index = self.table._action_column_index()
+        header = action_table.horizontalHeader()
+        header.setSectionResizeMode(action_col_index, header.ResizeMode.Fixed)
+        header.resizeSection(action_col_index, ACTION_COLUMN_WIDTH_PX)
+
+    def _create_add_button(self, row):
         """创建新增按钮"""
-        # 创建按钮容器
         button_container = QWidget()
         main_layout = QVBoxLayout(button_container)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
         main_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        
+
         button_layout = QHBoxLayout()
         button_layout.setContentsMargins(0, 0, 0, 0)
         button_layout.setSpacing(8)
         main_layout.addLayout(button_layout)
-        
-        # 创建+按钮（使用统一样式常量）
+
         add_btn = QPushButton('+')
         add_btn.setStyleSheet(ADD_BUTTON_STYLE)
         add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         button_layout.addWidget(add_btn)
-        
-        # +按钮点击事件 - 直接连接到方法，避免闭包问题
+
         add_btn.clicked.connect(self.table.add_new_point)
-        
-        # 将按钮容器添加到操作列
-        self.table.setCellWidget(row, col, button_container)
-        
-        # 设置操作列固定宽度
-        self.table.horizontalHeader().setSectionResizeMode(col, self.table.horizontalHeader().ResizeMode.Fixed)
-        self.table.horizontalHeader().resizeSection(col, 170)
+
+        self.table.set_action_widget(row, button_container)
     
     def create_buttons(self, row, button_container, button_layout):
         """创建操作按钮"""

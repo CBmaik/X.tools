@@ -13,6 +13,7 @@ from utils.config_manager import global_config_manager
 from utils.db_manager import global_db_manager
 from utils.folder_manager import global_folder_manager
 from utils.logger import global_logger
+from utils.tab_helper import get_tab_title
 from utils.mqtt import global_mqtt_manager
 from utils.mqtt.mqtt_message_handler import global_tab_logs_manager
 from utils.tab_page_switcher import TabPageSwitcher
@@ -102,7 +103,7 @@ class TabCloseHandler(QWidget):
         if not self._validate_close_request(tab_index, parent):
             return
 
-        tab_title = parent.tab_labels[tab_index].text()
+        tab_title = get_tab_title(parent, tab_index) or parent.tab_labels[tab_index].text()
         global_logger.info(f"开始关闭页签: {tab_title}")
 
         if not self._confirm_tab_closure(tab_title, parent):
@@ -253,16 +254,36 @@ class TabCloseHandler(QWidget):
             )
             parent.active_tab_index = max(0, len(parent.tabs) - 1)
 
-        parent.update_tab_style()
+        from utils.ui_motion import (
+            cancel_running,
+            note_tab_switch_burst,
+            should_animate_tab_present,
+        )
+
         new_page_data = parent.tab_pages[parent.active_tab_index]
+        already_created = bool(new_page_data.get('pages_created'))
+        cancel_running(parent)
+        note_tab_switch_burst()
+
+        parent.update_tab_style()
+        sync_chrome = getattr(parent, "sync_tab_slide_chrome", None)
+        if callable(sync_chrome):
+            sync_chrome(animated=True)
 
         if parent.tab_page_creator:
             parent.tab_page_creator.create_pages_for_tab(parent.active_tab_index, parent)
 
+        new_page_data = parent.tab_pages[parent.active_tab_index]
+        animate = should_animate_tab_present(
+            already_created=already_created,
+            page_data=new_page_data,
+        )
         TabPageSwitcher.apply_mqtt_config_visibility(
             new_page_data, new_page_data.get('is_mqtt_config_showing', False)
         )
-        TabPageSwitcher.show_tab_container(new_page_data)
+        TabPageSwitcher.show_tab_container(
+            new_page_data, animate=animate, motion_owner=parent
+        )
 
         tab_title = new_page_data.get('title', '')
         if tab_title:

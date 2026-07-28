@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from utils.tab_device_paths import TAB_DEVICES_DB_FILENAME, get_logical_device_path
+from utils.tab_device_paths import get_logical_device_path
 from utils.tab_device_service import TabDeviceService
 
 
@@ -74,4 +74,5 @@ def list_tab_device_add_dev_auto_info(tab_title: str) -> list[dict]:
 
 
 def device_path_exists(file_path: str) -> bool:
-    return TabDeviceService.device_exists_at_path(file_path)
+    """主线程友好：走 fast path，不触发 schema 迁移。"""
+    return TabDeviceService.device_exists_fast(file_path)

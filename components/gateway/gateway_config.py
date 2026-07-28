@@ -165,3 +165,38 @@ class GatewayConfigManager:
         except Exception as e:
             print(f"保存当前页签同步状态失败：{str(e)}")
             return False
+
+    def save_current_tab_gateway_sn(self, gateway_sn: str) -> bool:
+        """
+        保存当前活动页签的 gateway_sn 到页签配置文件。
+
+        Args:
+            gateway_sn: 网关 SN
+
+        Returns:
+            bool: 保存是否成功
+        """
+        try:
+            main_window = self._resolve_main_window()
+            if not main_window:
+                return False
+
+            from utils.tab_helper import get_active_tab_manager, get_active_tab_title
+            tab_manager = get_active_tab_manager(main_window)
+            if not tab_manager:
+                return False
+
+            current_tab_title = get_active_tab_title(tab_manager)
+            if not current_tab_title:
+                return False
+
+            from utils.tab_config_store import patch_tab_config
+
+            cleaned = (gateway_sn or '').strip()
+            if not patch_tab_config(current_tab_title, {'gateway_sn': cleaned}):
+                return False
+            global_config_manager.invalidate_cache(current_tab_title)
+            return True
+        except Exception as e:
+            print(f"保存当前页签 gateway_sn 失败：{str(e)}")
+            return False

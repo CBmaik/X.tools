@@ -6,8 +6,8 @@ import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from typing import Any, Dict, List
-from utils.async_utils import run_async, AsyncResult, create_async_result, global_async_worker
+from typing import List
+from utils.async_utils import run_async, AsyncResult, create_async_result
 
 
 class TestAsyncUtils(unittest.TestCase):

@@ -7,7 +7,6 @@ from utils.design_tokens import color, font_stack, radius
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     _ = down_arrow_path, calendar_path
-    elevated = color("surface-elevated", dark=True)
     fg = color("foreground", dark=True)
     muted = color("muted", dark=True)
     header = color("surface", dark=True)
@@ -17,9 +16,9 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     r_lg = radius("lg")
     return {
         "shell": f"""QDialog {{
-    background: {elevated};
+    background: transparent;
     color: {fg};
-    border: 1px solid {border};
+    border: none;
     border-radius: {r_lg}px;
     font-family: {font_stack('ui')};
 }}""",
@@ -40,13 +39,15 @@ background: transparent;""",
     background: transparent;
     color: {muted};
     border: none;
-    font-size: 14px;
-    padding: 1px 6px;
+    font-size: 16px;
+    padding: 0;
+    margin: 0;
+    text-align: center;
     border-radius: {r}px;
-    min-width: 20px;
-    max-width: 20px;
-    min-height: 20px;
-    max-height: 20px;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
 }}
 QPushButton#DialogHeaderCloseBtn:hover {{
     background: {color('input-bg', dark=True)};

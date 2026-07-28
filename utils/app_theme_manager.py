@@ -72,8 +72,18 @@ class AppThemeManager(QObject):
         path = _config_path()
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
+            data: dict = {}
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as file:
+                        loaded = json.load(file)
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except (OSError, json.JSONDecodeError):
+                    data = {}
+            data[_PREFERENCE_KEY] = self._preference
             with open(path, "w", encoding="utf-8") as file:
-                json.dump({_PREFERENCE_KEY: self._preference}, file, ensure_ascii=False, indent=2)
+                json.dump(data, file, ensure_ascii=False, indent=2)
         except OSError:
             pass
 
@@ -83,6 +93,13 @@ class AppThemeManager(QObject):
         hints = QGuiApplication.styleHints()
         hints.colorSchemeChanged.connect(self._on_system_scheme_changed)
         self._system_listener_installed = True
+
+    def resolve_preference_early(self) -> str:
+        """在创建主窗/启动页之前解析偏好并应用到 StyleManager（不装系统监听）。"""
+        pref = self.load_saved_preference()
+        self._preference = self._normalize_preference(pref)
+        self._apply_effective_theme(emit=False)
+        return self._effective_theme
 
     def initialize(self, preference: Optional[str] = None) -> None:
         pref = preference or self.load_saved_preference()

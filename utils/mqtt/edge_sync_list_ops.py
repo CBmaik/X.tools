@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Optional
 
 from utils.async_utils import run_async
@@ -12,17 +13,19 @@ from utils.logger import global_logger
 from utils.mqtt.chintm_parser import parse_chintm_device_list_format
 from utils.mqtt.edge_sync_device_index import find_file_by_dev_key, find_file_by_dev_sn
 from utils.mqtt.edge_sync_device_ops import (
+    build_edge_sync_card_tuple,
     create_file_from_device,
-    create_file_from_device_async,
+    emit_devices_created,
+    extract_device_info,
     refresh_edge_sync_file_list,
     update_file_from_device,
-    update_file_from_device_async,
 )
 from utils.mqtt.edge_sync_file_path_ops import fetch_and_process_file_path
 from utils.mqtt_engine.serde import dumps, loads
 from utils.runtime_tuning import (
+    opt8_create_batch_size,
     opt8_device_create_interval_ms,
-    opt8_progress_refresh_interval_ms,
+    opt8_filepath_concurrency,
 )
 
 
@@ -96,65 +99,143 @@ def parse_edge_sync_list_content(content, client_id):
     return None, None
 
 
-def _process_single_edge_sync_device(handler, device, index, client_id):
+def _process_single_edge_sync_device_a1(device, index, client_id):
     """
-    处理单个 EdgeSync 设备：创/更新 DB、拉取 filePath。
-
-    注意：本函数不再触发 UI 刷新与 time.sleep。UI 刷新由调用方
-    `process_edge_sync_list_response` 按时间分批渐进发射 file_list_updated，
-    避免每台设备都引发一次主线程 widget 重建。
+    A1：仅创/更新设备元数据，不拉取 filePath。
 
     Returns:
-        bool: 是否成功处理（创建或更新成功）
+        tuple: (ok, created, card_tuple|None, pending_model|None)
+            pending_model = (url, device_key) 供 A2 使用
     """
-    cloud_info = device.get('cloud', {})
-    hardware_info = device.get('hardware', {})
-
-    device_key = cloud_info.get('deviceKey', '')
-    dev_sn = hardware_info.get('sn', '')
-    file_path = cloud_info.get('filePath', '')
+    cloud_info = device.get('cloud', {}) if isinstance(device, dict) else {}
+    device_key, dev_sn, _param = extract_device_info(device)
+    model_url = (
+        str(cloud_info.get('filePath', '') or '').strip()
+        if isinstance(cloud_info, dict)
+        else ''
+    )
 
     if not device_key:
         global_logger.warning(
             f"第 {index + 1} 个设备的deviceKey为空，跳过处理，客户端ID: {client_id}"
         )
-        return False
+        return False, False, None, None
+
+    pending_model = (model_url, device_key) if model_url else None
 
     matched_file = find_file_by_dev_key(device_key, client_id)
     if not matched_file and dev_sn:
         matched_file = find_file_by_dev_sn(dev_sn, client_id)
 
     if matched_file:
-        global_logger.info(
+        global_logger.debug(
             f"找到匹配的文件: {matched_file}，开始更新，客户端ID: {client_id}"
         )
         success = update_file_from_device(matched_file, device, client_id)
-        if success:
-            global_logger.info(f"成功更新文件: {matched_file}，客户端ID: {client_id}")
-        else:
+        if not success:
             global_logger.error(f"更新文件失败: {matched_file}，客户端ID: {client_id}")
+            return False, False, None, None
+        return True, False, None, pending_model
+
+    global_logger.debug(f"未找到匹配的文件，开始创建新文件，客户端ID: {client_id}")
+    success = create_file_from_device(device, client_id)
+    if not success:
+        global_logger.error(f"为设备 {device_key} 创建文件失败，客户端ID: {client_id}")
+        return False, False, None, None
+
+    file_name = f"edge-sync-{device_key}.db"
+    card = build_edge_sync_card_tuple(file_name, device_key, str(dev_sn or ""))
+    return True, True, card, pending_model
+
+
+def _run_opt8_a2_models(client_id: str, job_id: int, pending_models: list) -> None:
+    """A2：延后串行/小并发灌 filePath 模型；过期 job 直接退出。"""
+    from utils.mqtt.opt8_bulk_sync import is_opt8_job_current
+
+    if not pending_models:
+        return
+    t0 = time.perf_counter()
+    concurrency = opt8_filepath_concurrency()
+    ok_n = 0
+    fail_n = 0
+
+    def _one(item):
+        url, device_key = item
+        if not is_opt8_job_current(client_id, job_id):
             return False
-    else:
-        global_logger.info(f"未找到匹配的文件，开始创建新文件，客户端ID: {client_id}")
-        success = create_file_from_device(device, client_id)
-        if success:
-            global_logger.info(f"成功为设备 {device_key} 创建文件，客户端ID: {client_id}")
+        try:
+            fetch_and_process_file_path(url, device_key, client_id)
+            return True
+        except Exception as e:
+            global_logger.error(
+                f"opt=8 A2 灌模型失败: device={device_key}, err={e}，客户端ID: {client_id}",
+                exc_info=True,
+            )
+            return False
+
+    try:
+        if concurrency <= 1:
+            for item in pending_models:
+                if not is_opt8_job_current(client_id, job_id):
+                    global_logger.info(
+                        f"opt=8 A2 已取消(job过期)，客户端ID: {client_id}, job_id={job_id}"
+                    )
+                    return
+                if _one(item):
+                    ok_n += 1
+                else:
+                    fail_n += 1
         else:
-            global_logger.error(f"为设备 {device_key} 创建文件失败，客户端ID: {client_id}")
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                futures = []
+                for item in pending_models:
+                    if not is_opt8_job_current(client_id, job_id):
+                        break
+                    futures.append(pool.submit(_one, item))
+                for fut in as_completed(futures):
+                    if not is_opt8_job_current(client_id, job_id):
+                        break
+                    try:
+                        if fut.result():
+                            ok_n += 1
+                        else:
+                            fail_n += 1
+                    except Exception:
+                        fail_n += 1
+    finally:
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        global_logger.info(
+            f"opt8_a2_ms={elapsed_ms:.0f} ok={ok_n} fail={fail_n} "
+            f"total={len(pending_models)} 客户端ID: {client_id} job_id={job_id}"
+        )
+
+
+def _validate_device_count(client_id: str, expected_min: int) -> bool:
+    """结束校验：DB 设备数是否达到预期下限；不足则返回 False 触发 force_reload。"""
+    try:
+        from utils.tab_device_service import TabDeviceService
+
+        items = TabDeviceService.list_devices_for_tab(client_id)
+        actual = len(items or [])
+        if actual < expected_min:
+            global_logger.warning(
+                f"opt=8 结束校验失败: db={actual} < expected_min={expected_min}，"
+                f"将 force_reload，客户端ID: {client_id}"
+            )
             return False
-
-    if file_path:
-        fetch_and_process_file_path(file_path, device_key, client_id)
-
-    return True
+        return True
+    except Exception as e:
+        global_logger.debug(f"opt=8 结束校验异常（将 force_reload）: {e}")
+        return False
 
 
 def process_edge_sync_list_response(handler, response_json, client_id):
     """
-    处理 EdgeSync 设备列表响应：逐台创/更新设备 DB，渐进 debounce 刷新 UI。
+    处理 EdgeSync 设备列表：A1 仅建库 + delta UI；A2 延后灌 filePath。
     """
-    from utils.mqtt.opt8_bulk_sync import set_opt8_bulk_sync_active
+    from utils.mqtt.opt8_bulk_sync import begin_opt8_job, end_opt8_job, is_opt8_job_current
 
+    job_id = 0
     try:
         from utils.config_manager import global_config_manager
         tab_config = global_config_manager.load_config(client_id)
@@ -171,39 +252,105 @@ def process_edge_sync_list_response(handler, response_json, client_id):
 
         device_count = len(devices)
         global_logger.info(
-            f"发现 {device_count} 个设备，开始逐台处理，客户端ID: {client_id}"
+            f"发现 {device_count} 个设备，开始 A1 建库，客户端ID: {client_id}"
         )
 
-        set_opt8_bulk_sync_active(client_id, True)
-        try:
-            progress_ms = opt8_progress_refresh_interval_ms(device_count)
-            progress_s = progress_ms / 1000.0
-            create_interval_s = opt8_device_create_interval_ms() / 1000.0
-            last_emit = 0.0
-            processed_since_emit = 0
+        job_id = begin_opt8_job(client_id)
+        t0 = time.perf_counter()
+        batch_size = opt8_create_batch_size()
+        create_interval_s = opt8_device_create_interval_ms() / 1000.0
 
+        start_count = 0
+        try:
+            from utils.tab_device_service import TabDeviceService
+
+            start_count = len(TabDeviceService.list_devices_for_tab(client_id) or [])
+        except Exception:
+            start_count = 0
+
+        pending_models: list = []
+        pending_cards: list = []
+        created_n = 0
+        updated_n = 0
+        failed_n = 0
+
+        try:
             for index, device in enumerate(devices):
-                ok = _process_single_edge_sync_device(handler, device, index, client_id)
-                if ok and create_interval_s > 0:
+                if not is_opt8_job_current(client_id, job_id):
+                    global_logger.info(
+                        f"opt=8 A1 被新任务取代，中止，客户端ID: {client_id}"
+                    )
+                    return
+
+                try:
+                    ok, created, card, pending_model = _process_single_edge_sync_device_a1(
+                        device, index, client_id
+                    )
+                except Exception as one_e:
+                    failed_n += 1
+                    global_logger.error(
+                        f"opt=8 A1 单台失败 index={index}: {one_e}，客户端ID: {client_id}",
+                        exc_info=True,
+                    )
+                    continue
+
+                if pending_model:
+                    pending_models.append(pending_model)
+
+                if not ok:
+                    failed_n += 1
+                    continue
+
+                if created:
+                    created_n += 1
+                    if card is not None:
+                        pending_cards.append(card)
+                else:
+                    updated_n += 1
+
+                if create_interval_s > 0:
                     time.sleep(create_interval_s)
-                if ok:
-                    processed_since_emit += 1
-                if (
-                    progress_s > 0
-                    and processed_since_emit > 0
-                    and (time.perf_counter() - last_emit) >= progress_s
-                ):
+
+                if len(pending_cards) >= batch_size:
+                    emit_devices_created(handler, client_id, pending_cards, job_id)
+                    pending_cards = []
+
+            if pending_cards and is_opt8_job_current(client_id, job_id):
+                emit_devices_created(handler, client_id, pending_cards, job_id)
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            global_logger.info(
+                f"opt8_a1_ms={elapsed_ms:.0f} created={created_n} updated={updated_n} "
+                f"failed={failed_n} 客户端ID: {client_id} job_id={job_id}"
+            )
+
+            if is_opt8_job_current(client_id, job_id):
+                expected_min = start_count + created_n
+                need_force = not _validate_device_count(client_id, expected_min)
+                if need_force:
+                    refresh_edge_sync_file_list(
+                        handler, client_id, force_reload=True, incremental=False
+                    )
+                elif updated_n > 0 and created_n == 0:
                     refresh_edge_sync_file_list(
                         handler, client_id, force_reload=False, incremental=True
                     )
-                    last_emit = time.perf_counter()
-                    processed_since_emit = 0
 
-            refresh_edge_sync_file_list(handler, client_id, force_reload=True, incremental=False)
+            # A2 延后灌模型（不占用 A1 主路径；generation 过期则退出）
+            if pending_models and is_opt8_job_current(client_id, job_id):
+                models = list(pending_models)
+                jid = job_id
+                cid = client_id
+                run_async(_run_opt8_a2_models, cid, jid, models)
         finally:
-            set_opt8_bulk_sync_active(client_id, False)
+            end_opt8_job(client_id, job_id)
     except Exception as e:
-        set_opt8_bulk_sync_active(client_id, False)
+        if job_id:
+            end_opt8_job(client_id, job_id)
+        else:
+            from utils.mqtt.opt8_bulk_sync import set_opt8_bulk_sync_active
+
+            set_opt8_bulk_sync_active(client_id, False)
         global_logger.error(
             f"处理EdgeSync响应数据时发生异常: {e}，客户端ID: {client_id}",
             exc_info=True,

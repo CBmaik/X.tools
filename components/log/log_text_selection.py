@@ -5,12 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QObject
+from PyQt6.QtCore import QEvent, QPoint, Qt, QObject
 from PyQt6.QtGui import QColor, QFont, QFontMetrics
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication
 
+from components.common_menu import CommonMenu
 from components.log.log_line_layout import (
-    body_height,
     hit_test_body,
     parse_log_text,
     prefix_char_length,
@@ -315,11 +315,9 @@ class LogTextSelectionController(QObject):
 
     def _show_context_menu(self, global_pos) -> None:
         try:
-            menu = QMenu(self._view)
-            copy_act = menu.addAction("复制")
-            copy_all_act = menu.addAction("复制全部")
-            chosen = menu.exec(global_pos)
-            if chosen is copy_act:
+            menu = CommonMenu(self._view)
+
+            def _copy():
                 if not self.copy_selection():
                     try:
                         row = self._view.log_index_at_viewport_pos(
@@ -329,9 +327,14 @@ class LogTextSelectionController(QObject):
                             QApplication.clipboard().setText(self._display_text_at(row))
                     except RuntimeError:
                         pass
-            elif chosen is copy_all_act:
+
+            def _copy_all():
                 self.select_all()
                 self.copy_selection()
+
+            menu.add_option("复制", _copy)
+            menu.add_option("复制全部", _copy_all)
+            menu.show_at(global_pos)
         except RuntimeError:
             pass
 

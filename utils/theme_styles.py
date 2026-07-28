@@ -9,9 +9,8 @@ from typing import Callable, TypeVar
 
 from PyQt6.QtWidgets import QWidget
 
-from utils.design_tokens import color, font_stack, primary_rgba, state_layer_hover, state_layer_pressed
+from utils.design_tokens import color, font_stack, radius, state_layer_hover, state_layer_pressed
 from utils.theme_palette import (
-    divider_color,
     is_app_dark,
     surface_primary,
     text_muted,
@@ -186,6 +185,7 @@ def themed_stylesheet(style_key: str, **kwargs) -> str:
         "success_action": success_action_stylesheet,
         "import_chip": import_chip_stylesheet,
         "page_inner_tab": page_inner_tab_stylesheet,
+        "page_inner_capsule_indicator": page_inner_capsule_indicator_stylesheet,
         "inline_search_field": inline_search_field_stylesheet,
         "inline_search_clear": inline_search_clear_stylesheet,
         "count_label": count_label_stylesheet,
@@ -221,6 +221,9 @@ def themed_stylesheet(style_key: str, **kwargs) -> str:
         "page_empty_state_fallback": page_empty_state_fallback_stylesheet,
         "loading_overlay_label": loading_overlay_label_stylesheet,
         "section_title": section_title_stylesheet,
+        "simple_table": simple_table_stylesheet,
+        "result_pass": result_pass_stylesheet,
+        "result_fail": result_fail_stylesheet,
         "embedded_scroll_area": embedded_scroll_area_stylesheet,
         "markdown_reader": markdown_reader_stylesheet,
         "update_log_page": _update_log_page_stylesheet,
@@ -250,7 +253,7 @@ def refresh_themed_widgets(root: QWidget | None = None) -> None:
         _apply_style_to_widget(widget)
 
 
-_BTN_FONT = "'Segoe UI', Arial, sans-serif"
+_BTN_FONT = font_stack("ui")
 
 
 def _plain_text_stylesheet(
@@ -323,10 +326,11 @@ def primary_action_stylesheet() -> str:
 
 
 def danger_action_stylesheet() -> str:
-    if is_app_dark():
-        bg, hover, pressed, disabled = "#d73a49", "#f9627d", "#b31d28", "rgba(255, 255, 255, 0.12)"
-    else:
-        bg, hover, pressed, disabled = "#d73a49", "#f9627d", "#b31d28", "#6a737d"
+    dark = is_app_dark()
+    bg = color("destructive", dark=dark)
+    hover = "#F87171" if dark else "#EF4444"
+    pressed = "#B91C1C"
+    disabled = "rgba(255, 255, 255, 0.12)" if dark else color("muted", dark=False)
     return _solid_action_button_stylesheet(bg, hover, pressed, disabled=disabled)
 
 
@@ -357,10 +361,10 @@ def neutral_action_stylesheet() -> str:
 
 
 def success_action_stylesheet() -> str:
-    if is_app_dark():
-        bg, hover, pressed = "#0D9488", "#14B8A6", "#0F766E"
-    else:
-        bg, hover, pressed = "#28a745", "#34ce57", "#1e7e34"
+    dark = is_app_dark()
+    bg = color("primary", dark=dark)
+    hover = color("primary-hover", dark=dark)
+    pressed = color("primary-hover", dark=False) if not dark else "#0F766E"
     return _solid_action_button_stylesheet(bg, hover, pressed)
 
 
@@ -376,7 +380,7 @@ def import_chip_stylesheet() -> str:
             background: {surface_chip()};
             color: {text_primary()};
             border: {border};
-            border-radius: 15px;
+            border-radius: {radius('pill')}px;
             font-size: 13px;
             padding: 6px 14px;
         }}
@@ -390,37 +394,58 @@ def import_chip_stylesheet() -> str:
 
 
 def page_inner_tab_bar_stylesheet() -> str:
-    """测点/事件/服务子页签行容器：无全宽底部分割线。"""
-    return "background: transparent; border: none;"
+    """测点/事件/服务胶囊轨道。"""
+    dark = is_app_dark()
+    bg = color("surface-elevated", dark=dark)
+    border = color("border", dark=dark)
+    # 与 PageInnerCapsuleTabBar._TRACK_HEIGHT(40) 对齐：半径 = 高/2
+    return f"""
+        QWidget#PageInnerCapsuleTrack {{
+            background-color: {bg};
+            border: 1px solid {border};
+            border-radius: 20px;
+        }}
+    """
+
+
+def page_inner_capsule_indicator_stylesheet() -> str:
+    """选中胶囊由 CapsuleIndicator 自绘；QSS 仅保留透明底，避免盖住 painter。"""
+    return """
+        QWidget#PageInnerCapsuleIndicator {
+            background-color: transparent;
+            border: none;
+        }
+    """
 
 
 def page_inner_tab_stylesheet() -> str:
-    inactive = text_muted() if is_app_dark() else "#595959"
+    """胶囊轨道上的透明 Tab 按钮：选中态仅改字色，底由 indicator 承担。"""
+    inactive = text_muted()
     hover = text_primary()
+    active = color("primary", dark=is_app_dark())
     return f"""
         QPushButton {{
             background-color: transparent;
             color: {inactive};
             border: none;
-            padding: 8px 20px 10px 20px;
-            font-size: 12px;
-            margin-right: 4px;
-            min-width: 48px;
+            padding: 0 22px;
+            font-size: 14px;
+            min-width: 60px;
+            min-height: 32px;
+            border-radius: 16px;
         }}
         QPushButton:hover {{
             color: {hover};
-            background-color: {subtle_hover_bg()};
-            border-radius: 4px 4px 0 0;
+            background-color: transparent;
         }}
         QPushButton:checked {{
-            color: #0D9488;
+            color: {active};
             font-weight: bold;
-            background-color: {subtle_hover_bg()};
+            background-color: transparent;
             border: none;
-            border-radius: 4px;
-            padding-bottom: 10px;
         }}
         QPushButton:checked:hover {{
+            color: {active};
             background-color: transparent;
         }}
     """
@@ -444,9 +469,11 @@ def inline_search_field_stylesheet() -> str:
             background: {bg};
             color: {text_primary()};
             border: {border};
-            border-radius: 15px;
+            border-radius: {radius('pill')}px;
             font-size: 13px;
-            padding: 6px 10px;
+            text-align: left;
+            /* 左：避开放大镜；右：预留内联清除；提示与输入同左对齐 */
+            padding: 6px 28px 6px 34px;
             min-width: 150px;
         }}
         QLineEdit:hover {{
@@ -459,27 +486,33 @@ def inline_search_field_stylesheet() -> str:
         }}
         QLineEdit::placeholder {{
             color: {text_muted()};
+            text-align: left;
         }}
     """
 
 
 def inline_search_clear_stylesheet() -> str:
+    """搜索框内部右侧清除 ×：透明轻样式（非外侧胶囊）。"""
     if is_app_dark():
-        bg = "rgba(255, 255, 255, 0.10)"
-        bg_hover = "rgba(255, 255, 255, 0.18)"
+        bg_hover = "rgba(255, 255, 255, 0.08)"
     else:
-        bg = "rgba(0, 0, 0, 0.06)"
-        bg_hover = "rgba(0, 0, 0, 0.12)"
+        bg_hover = "rgba(0, 0, 0, 0.06)"
     return f"""
-        QPushButton {{
-            background: {bg};
+        QPushButton#InlineSearchClear, QPushButton {{
+            background: transparent;
             color: {text_muted()};
             border: none;
-            border-radius: 15px;
-            font-size: 16px;
-            padding: 0 6px;
+            border-radius: 2px;
+            font-size: 12px;
+            padding: 0;
+            margin: 0;
+            text-align: center;
         }}
-        QPushButton:hover {{
+        QPushButton#InlineSearchClear:hover, QPushButton:hover {{
+            background: {bg_hover};
+            color: {text_primary()};
+        }}
+        QPushButton#InlineSearchClear:pressed, QPushButton:pressed {{
             background: {bg_hover};
             color: {text_primary()};
         }}
@@ -578,9 +611,9 @@ def datetime_picker_time_list_stylesheet() -> str:
 def datetime_picker_calendar_stylesheet(*, calendar_path: str | None = None) -> str:
     """日期时间弹窗内 QCalendarWidget。"""
     if not calendar_path:
-        from utils.path_manager import global_path_manager
+        from utils.surface_styles import combo_down_arrow_path
 
-        calendar_path = global_path_manager.get_icon_path("down_arrow.svg")
+        calendar_path = combo_down_arrow_path()
     calendar_path = calendar_path.replace("\\", "/")
     field_border = edit_field_border()
     text = text_primary()
@@ -687,6 +720,58 @@ def section_title_stylesheet() -> str:
     )
 
 
+def simple_table_stylesheet() -> str:
+    """只读指标/摘要表（页面性能报告等轻量表格，非测点大表）。"""
+    from utils.theme_palette import (
+        divider_color,
+        surface_elevated,
+        surface_primary,
+        text_primary,
+    )
+
+    return f"""
+        QTableWidget {{
+            background-color: {surface_elevated()};
+            color: {text_primary()};
+            gridline-color: {divider_color()};
+            border: 1px solid {divider_color()};
+            border-radius: 8px;
+            outline: none;
+        }}
+        QHeaderView::section {{
+            background-color: {surface_primary()};
+            color: {text_primary()};
+            border: none;
+            border-bottom: 1px solid {divider_color()};
+            padding: 6px 8px;
+            font-weight: 600;
+        }}
+        QTableWidget::item {{
+            padding: 4px 8px;
+        }}
+        QTableWidget::item:selected {{
+            background-color: transparent;
+            color: {text_primary()};
+        }}
+    """
+
+
+def result_pass_stylesheet() -> str:
+    """整体通过状态文案。"""
+    return (
+        f"background: transparent; color: {success_text_color()}; "
+        f"font-size: 14px; font-weight: 600;"
+    )
+
+
+def result_fail_stylesheet() -> str:
+    """整体未通过状态文案。"""
+    return (
+        f"background: transparent; color: {danger_text_color()}; "
+        f"font-size: 14px; font-weight: 600;"
+    )
+
+
 def embedded_scroll_area_stylesheet() -> str:
     """内嵌滚动区：透明底板 + 主题化细滚动条。"""
     handle = "rgba(255, 255, 255, 0.22)" if is_app_dark() else "rgba(0, 0, 0, 0.18)"
@@ -767,28 +852,68 @@ def compact_field_stylesheet() -> str:
     """
 
 
-def compact_button_stylesheet() -> str:
-    pressed = "#1a1a1a" if is_app_dark() else "#e8e8e8"
-    hover_bg = "#3a3a3a" if is_app_dark() else "#f0f0f0"
-    hover_border = "#505050" if is_app_dark() else "#bfbfbf"
+
+def _outlined_button_stylesheet(
+    *,
+    bg: str,
+    text: str,
+    border: str,
+    radius_px: int,
+    padding: str,
+    font_px: int,
+    hover_bg: str,
+    hover_border: str | None = None,
+    pressed_bg: str | None = None,
+    disabled_text: str | None = None,
+    disabled_bg: str | None = None,
+    disabled_border: str | None = None,
+) -> str:
+    hover_border_rule = f"border-color: {hover_border};" if hover_border is not None else ""
+    pressed_rule = (
+        f"""
+        QPushButton:pressed {{
+            background-color: {pressed_bg};
+        }}"""
+        if pressed_bg is not None
+        else ""
+    )
+    disabled_rule = (
+        f"""
+        QPushButton:disabled {{
+            color: {disabled_text};
+            background-color: {disabled_bg};
+            border-color: {disabled_border};
+        }}"""
+        if disabled_text is not None and disabled_bg is not None and disabled_border is not None
+        else ""
+    )
     return f"""
         QPushButton {{
-            background-color: {edit_field_bg()};
-            color: {text_primary()};
-            border: 1px solid {edit_field_border()};
-            border-radius: 6px;
-            padding: 0 16px;
-            font-size: 12px;
+            background-color: {bg};
+            color: {text};
+            border: 1px solid {border};
+            border-radius: {radius_px}px;
+            padding: {padding};
+            font-size: {font_px}px;
         }}
         QPushButton:hover {{
             background-color: {hover_bg};
-            border-color: {hover_border};
-        }}
-        QPushButton:pressed {{
-            background-color: {pressed};
-        }}
+            {hover_border_rule}
+        }}{pressed_rule}{disabled_rule}
     """
 
+def compact_button_stylesheet() -> str:
+    return _outlined_button_stylesheet(
+        bg=edit_field_bg(),
+        text=text_primary(),
+        border=edit_field_border(),
+        radius_px=6,
+        padding="0 16px",
+        font_px=12,
+        hover_bg="#3a3a3a" if is_app_dark() else "#f0f0f0",
+        hover_border="#505050" if is_app_dark() else "#bfbfbf",
+        pressed_bg="#1a1a1a" if is_app_dark() else "#e8e8e8",
+    )
 
 def ghost_link_button_stylesheet() -> str:
     hover = text_secondary()
@@ -844,11 +969,12 @@ def table_action_primary_stylesheet() -> str:
 
 
 def table_action_danger_stylesheet() -> str:
+    dark = is_app_dark()
     return _table_action_compact_stylesheet(
-        bg="#d73a49",
-        hover="#f9627d",
-        pressed="#b31d28",
-        disabled="rgba(255, 255, 255, 0.12)" if is_app_dark() else "#959da5",
+        bg=color("destructive", dark=dark),
+        hover="#F87171" if dark else "#EF4444",
+        pressed="#B91C1C",
+        disabled="rgba(255, 255, 255, 0.12)" if dark else color("muted", dark=False),
     )
 
 
@@ -863,11 +989,12 @@ def table_action_neutral_stylesheet() -> str:
             text_color=text_primary(),
             disabled_text=text_muted(),
         )
+    muted = color("muted", dark=False)
     return _table_action_compact_stylesheet(
-        bg="#6a737d",
-        hover="#848c96",
-        pressed="#4e555d",
-        disabled="#959da5",
+        bg=muted,
+        hover="#6B7674",
+        pressed="#4A5553",
+        disabled="#A8B0AE",
     )
 
 
@@ -913,26 +1040,19 @@ def _table_action_compact_stylesheet(
 
 
 def pagination_button_stylesheet() -> str:
-    return f"""
-        QPushButton {{
-            background-color: {surface_chip()};
-            color: {text_primary()};
-            border: 1px solid {chip_border()};
-            border-radius: 6px;
-            padding: 4px 10px;
-            font-size: 12px;
-        }}
-        QPushButton:hover {{
-            background-color: {surface_chip_hover()};
-            border-color: {chip_border_hover()};
-        }}
-        QPushButton:disabled {{
-            color: {text_muted()};
-            background-color: transparent;
-            border-color: {chip_border()};
-        }}
-    """
-
+    return _outlined_button_stylesheet(
+        bg=surface_chip(),
+        text=text_primary(),
+        border=chip_border(),
+        radius_px=6,
+        padding="4px 10px",
+        font_px=12,
+        hover_bg=surface_chip_hover(),
+        hover_border=chip_border_hover(),
+        disabled_text=text_muted(),
+        disabled_bg="transparent",
+        disabled_border=chip_border(),
+    )
 
 def edit_lineedit_stylesheet() -> str:
     return f"""
@@ -1134,7 +1254,7 @@ def device_toolbar_menu_stylesheet() -> str:
         QPushButton {{
             background: {surface_chip()};
             border: none;
-            border-radius: 15px;
+            border-radius: {radius('pill')}px;
             color: {text_primary()};
             font-size: 24px;
             font-weight: bold;
@@ -1210,7 +1330,7 @@ def tab_add_button_stylesheet() -> str:
 
 
 def tab_close_button_stylesheet() -> str:
-    """页签栏关闭按钮：浅色白色风格，简洁优雅。"""
+    """页签栏关闭按钮：圆形背景（与 20×20 固定尺寸对齐）。"""
     if is_app_dark():
         fg = "rgba(255, 255, 255, 0.65)"
         fg_hover = "#ffffff"
@@ -1227,11 +1347,12 @@ def tab_close_button_stylesheet() -> str:
         QPushButton {{
             background: transparent;
             border: none;
-            border-radius: 4px;
+            border-radius: 10px;
             font-size: 16px;
             color: {fg};
             text-align: center;
             padding: 0;
+            margin: 0;
             outline: none;
         }}
         QPushButton:hover {{
@@ -1264,23 +1385,23 @@ def tab_close_button_stylesheet() -> str:
 # ============================================================
 
 def text_primary_color() -> str:
-    """主要文本颜色"""
-    return "#ffffff" if is_app_dark() else "#262626"
+    """主要文本颜色（委托 theme_palette，与 token 一致）。"""
+    return text_primary()
 
 
 def text_secondary_color() -> str:
-    """次要文本颜色"""
-    return "rgba(255, 255, 255, 0.65)" if is_app_dark() else "rgba(100, 100, 100, 0.55)"
+    """次要文本颜色。"""
+    return text_secondary()
 
 
 def text_muted_color() -> str:
-    """弱化文本颜色（提示、占位符等）"""
-    return "rgba(255, 255, 255, 0.5)" if is_app_dark() else "rgba(100, 100, 100, 0.6)"
+    """弱化文本颜色（提示、占位符等）。"""
+    return text_muted()
 
 
 def danger_text_color() -> str:
-    """危险/错误提示文字（柔和红色，非刺眼纯红）"""
-    return "#ff6b6b"
+    """危险/错误提示文字（destructive token）。"""
+    return color("destructive", dark=is_app_dark())
 
 
 def success_text_color() -> str:
@@ -1373,22 +1494,10 @@ def mqtt_custom_send_button_stylesheet() -> str:
 
 
 def device_list_menu_stylesheet() -> str:
-    return f"""
-        QMenu {{
-            background-color: {surface_primary()};
-            border: 1px solid {chip_border()};
-            border-radius: 4px;
-            padding: 4px;
-        }}
-        QMenu::item {{
-            padding: 8px 24px;
-            color: {text_primary()};
-            border-radius: 4px;
-        }}
-        QMenu::item:selected {{
-            background-color: {subtle_hover_bg()};
-        }}
-    """
+    """设备卡片三点菜单 / CommonMenu 统一样式（见 floating_menu_style）。"""
+    from components.common.floating_menu_style import floating_menu_qmenu_stylesheet
+
+    return floating_menu_qmenu_stylesheet()
 
 
 def main_window_chrome_stylesheet(*, maximized: bool = False) -> str:
@@ -1494,9 +1603,11 @@ def status_bar_metric_label_stylesheet(text_color_val: str) -> str:
 
 def xtools_workspace_brand_html(suffix: str) -> str:
     """左栏顶栏 X.tools / X.mqtt 品牌字。"""
-    suffix_color = "rgba(255, 255, 255, 0.8)" if is_app_dark() else "#525252"
+    dark = is_app_dark()
+    brand = text_primary()
+    suffix_color = text_secondary() if dark else color("muted", dark=False)
     return (
-        '<span style="font-size: 18px; font-weight: bold; color: black;">X</span>'
+        f'<span style="font-size: 18px; font-weight: bold; color: {brand};">X</span>'
         f'<span style="font-size: 14px; font-weight: bold; color: {suffix_color};">'
         f".{suffix}</span>"
     )
@@ -1524,6 +1635,47 @@ def xtools_brand_chip_stylesheet() -> str:
             qproperty-alignment: AlignCenter;
         }}
     """
+
+
+def collapsed_tab_pill_stylesheet() -> str:
+    """右侧收起态顶栏页签胶囊：复用页签栏 active 面色 + label_active 字色。"""
+    dark = is_app_dark()
+    # 与 utils/styles/tab.py / light_patches 中 tab.active / label_active 对齐
+    bg = color("surface-elevated", dark=True) if dark else color("surface-inset", dark=False)
+    fg = color("primary", dark=dark)
+    hover = state_layer_hover(dark=dark)
+    r = radius("sm")
+    return f"""
+        QPushButton#CollapsedTabPill {{
+            background: {bg};
+            border: none;
+            border-radius: {r}px;
+            padding: 0px;
+            color: {fg};
+            text-align: left;
+        }}
+        QPushButton#CollapsedTabPill:hover {{
+            background: {hover};
+        }}
+        QPushButton#CollapsedTabPill:pressed {{
+            background: {hover};
+        }}
+        QPushButton#CollapsedTabPill QLabel {{
+            background: transparent;
+            border: none;
+            color: {fg};
+            font-size: 14px;
+            font-weight: 600;
+            font-family: {font_stack('ui')};
+        }}
+    """
+
+
+def collapsed_tab_switch_menu_stylesheet() -> str:
+    """收起态页签切换下拉：复用设备卡片三点菜单底板，行内容自绘。"""
+    from components.common.floating_menu_style import floating_menu_qmenu_stylesheet
+
+    return floating_menu_qmenu_stylesheet()
 
 
 def publish_mode_auto_stylesheet() -> str:

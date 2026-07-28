@@ -30,6 +30,15 @@ class SearchLifecycleManager:
         self.state_manager = state_manager
         self.index_mapper = index_mapper
 
+    def _sync_action_column_container(self):
+        """Sync action column container after search/filter changes."""
+        container = getattr(self.table, '_action_column_container', None)
+        if container is not None:
+            try:
+                container.resync_geometry()
+            except RuntimeError:
+                pass
+
     def execute_search(self, keyword):
         """执行完整的搜索流程
 
@@ -73,6 +82,7 @@ class SearchLifecycleManager:
             )
 
             self._trigger_filtered_render(filtered_indices)
+            self._sync_action_column_container()
 
             global_logger.debug("[SearchLifecycle] 搜索流程执行完毕")
 
@@ -109,6 +119,7 @@ class SearchLifecycleManager:
             global_logger.debug("[SearchLifecycle] 调用 fill_data 恢复完整显示")
             self.table.fill_data(is_initial_load=True)
 
+            self._sync_action_column_container()
             self._notify_realtime_updater_rebuild()
 
             global_logger.debug("[SearchLifecycle] 搜索已清除，显示已恢复")

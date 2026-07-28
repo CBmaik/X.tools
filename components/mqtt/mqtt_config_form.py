@@ -1,12 +1,10 @@
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, QPushButton
 from PyQt6.QtCore import Qt
-import os
 import time
 from components.form_widget import FormWidget
 from components.mqtt.mqtt_action_button import MqttActionButton
 from components.toggle_switch import ToggleSwitch
 from utils.style_manager import global_style_manager
-from utils.config_manager import global_config_manager
 from utils.mqtt import global_mqtt_manager, MqttConnectionStatus
 from utils.mqtt.mqtt_config_manager import global_mqtt_config_manager
 from utils.mqtt.mqtt_config_validator import MqttConfigValidator
@@ -127,7 +125,7 @@ class MqttConfigForm(QWidget):
         
         service_layout = fw.begin_section('服务配置')
         fw.add_field('name', 'line_edit', '名称：', layout=service_layout,
-                     initial_value=self.title, required=True)
+                     initial_value=self.config.get('name') or self.title, required=True)
         fw.add_field('server', 'line_edit', '服务器地址：', layout=service_layout,
                      initial_value=self.config.get('server', ''), required=True)
         fw.add_field('port', 'line_edit', '端口：', layout=service_layout,
@@ -281,15 +279,11 @@ class MqttConfigForm(QWidget):
             form_data = self.get_form_data()
             new_title = form_data['name'].strip() if form_data['name'].strip() else self.title
             if new_title != self.title:
-                old_config_path = global_config_manager.get_config_path(self.title)
-                new_config_path = global_config_manager.get_config_path(new_title)
-                if os.path.exists(old_config_path) and not os.path.exists(new_config_path):
-                    os.rename(old_config_path, new_config_path)
-                    global_logger.info(f'配置文件已重命名: {old_config_path} -> {new_config_path}')
+                return
             client_config = global_mqtt_config_manager.build_client_config(form_data, self.config)
             tooltip = self._get_tooltip_for_connect()
             success, error_msg = global_mqtt_config_manager.update_config(
-                new_title, client_config, global_mqtt_manager, tooltip
+                self.title, client_config, global_mqtt_manager, tooltip
             )
             if not success:
                 global_logger.warning(f'MQTT配置验证失败：{error_msg}')
@@ -300,9 +294,7 @@ class MqttConfigForm(QWidget):
                     except Exception:
                         pass
                 return
-            self.config = global_mqtt_config_manager.load_config(new_title)
-            if new_title != self.title:
-                self.title = new_title
+            self.config = global_mqtt_config_manager.load_config(self.title)
         finally:
             self.connect_btn.set_loading(False)
     

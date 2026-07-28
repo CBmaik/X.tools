@@ -58,8 +58,22 @@ class WorkspaceTabManagerBase(QWidget):
 
         self.tab_container.installEventFilter(self)
         self.parent.installEventFilter(self)
-        self.load_tab_state()
+        # splash 期间延后页签恢复，避免异步回调在启动重活中嵌套卡死 GUI
+        mw = getattr(self, "main_window", None)
+        if mw is not None and getattr(mw, "_splash", None) is not None:
+            self._tab_state_load_deferred = True
+        else:
+            self._tab_state_load_deferred = False
+            self.load_tab_state()
         self.update_tab_widths()
+        self._attach_tab_slide_chrome()
+
+    def begin_deferred_tab_state_load(self) -> None:
+        """splash 关闭后启动延后的页签状态恢复。"""
+        if not getattr(self, "_tab_state_load_deferred", False):
+            return
+        self._tab_state_load_deferred = False
+        self.load_tab_state()
 
     def init_layout(self) -> None:
         self.layout = QVBoxLayout(self)
@@ -67,12 +81,16 @@ class WorkspaceTabManagerBase(QWidget):
         self.layout.setContentsMargins(0, 0, 0, 0)
 
     def init_top_container(self) -> None:
+        from utils.left_container.layout_constants import LEFT_TOP_BAR_MARGIN_TOP
+
         global_style_manager = importlib.import_module("utils.style_manager").global_style_manager
         self.top_container = QWidget(self)
         self.top_container.setStyleSheet(global_style_manager.get_style("tab", "top_container"))
         top_layout = QHBoxLayout(self.top_container)
         top_layout.setSpacing(0)
-        top_layout.setContentsMargins(4, 4, 4, 4)
+        # 上下左右 4：活动页签胶囊上间距；左侧容器顶栏共用 LEFT_TOP_BAR_MARGIN_TOP
+        m = int(LEFT_TOP_BAR_MARGIN_TOP)
+        top_layout.setContentsMargins(m, m, m, m)
 
         self.init_tab_container()
         self.tab_container.setSizePolicy(
@@ -90,7 +108,7 @@ class WorkspaceTabManagerBase(QWidget):
         self.tab_container = QWidget(self.top_container)
         self.tab_container.setStyleSheet(global_style_manager.get_style("tab", "bar_container"))
         self.tab_layout = QHBoxLayout(self.tab_container)
-        self.tab_layout.setSpacing(4)
+        self.tab_layout.setSpacing(0)
         self.tab_layout.setContentsMargins(0, 0, 0, 0)
         self.tab_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.tab_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
@@ -185,8 +203,13 @@ class WorkspaceTabManagerBase(QWidget):
         if not self.tabs or not self.parent:
             return
         self.tab_ui_manager.update_tab_widths(
-            self.tabs, self.parent.width(), self.active_tab_index
+            self.tabs,
+            self.parent.width(),
+            self.active_tab_index,
+            tab_labels=self.tab_labels,
+            is_mqtt=self.page_type == "mqtt",
         )
+        self.sync_tab_slide_chrome(animated=False)
 
     def update_add_tab_button_visibility(self) -> None:
         self.tab_ui_manager.update_add_tab_button_visibility(self.tabs, self.add_tab_btn)
@@ -204,11 +227,30 @@ class WorkspaceTabManagerBase(QWidget):
             self.tab_separators,
         )
 
+    def _attach_tab_slide_chrome(self) -> None:
+        from components.workspace_tab_slide_chrome import WorkspaceTabSlideChrome
+
+        chrome = getattr(self, "_tab_slide_chrome", None)
+        if chrome is None:
+            chrome = WorkspaceTabSlideChrome()
+            self._tab_slide_chrome = chrome
+        chrome.attach(self)
+
+    def sync_tab_slide_chrome(self, *, animated: bool = False) -> None:
+        """对齐/滑动顶栏选中胶囊指示器。"""
+        chrome = getattr(self, "_tab_slide_chrome", None)
+        if chrome is None:
+            return
+        if animated:
+            chrome.move_to_index(self.active_tab_index, animated=True)
+        else:
+            chrome.sync_now()
+
     def on_tab_clicked(self, tab_index) -> None:
         self.tab_page_switcher.on_tab_clicked(tab_index, self)
 
-    def update_tab_title(self, tab_index, new_title) -> None:
-        self.tab_ui_manager.update_tab_title(tab_index, new_title, self)
+    def update_tab_title(self, tab_index, new_title) -> bool:
+        return self.tab_ui_manager.update_tab_title(tab_index, new_title, self)
 
     def save_tab_state(self):
         return self.tab_state_manager.save_tab_state(
@@ -241,6 +283,14 @@ class WorkspaceTabManagerBase(QWidget):
     ) -> None:
         try:
             global_logger.debug(f"开始清理{manager_label}资源")
+
+            chrome = getattr(self, "_tab_slide_chrome", None)
+            if chrome is not None:
+                try:
+                    chrome.cleanup()
+                except Exception:
+                    pass
+                self._tab_slide_chrome = None
 
             if getattr(self, "tab_container", None):
                 try:

@@ -13,6 +13,22 @@ class PointsTableModel(QAbstractTableModel):
     COL_CHECK = 0
     COL_INDEX = 1
 
+    # 发布时间新鲜度等级
+    _FRESHNESS_NORMAL = 0      # 🟢 正常
+    _FRESHNESS_DELAYED = 1     # 🟡 延迟
+    _FRESHNESS_ABNORMAL = 2    # 🔴 异常
+    _FRESHNESS_NODATA = 3      # ⚪ 无数据
+    _FRESHNESS_OFF = 4         # 不适用（只写测点等）
+
+    # 自定义数据角色：延迟/异常/@online_status正常态的圆点信息（dict: symbol+color）
+    FRESHNESS_DOT_ROLE = Qt.ItemDataRole.UserRole + 1
+
+    # 自定义数据角色：上报策略标签列表（list[dict]: tag + color_key + suffix）
+    SYNC_TAGS_ROLE = Qt.ItemDataRole.UserRole + 2
+
+    # 自定义数据角色：读写类型标签（dict: tag + color_key）
+    READ_WRITE_ROLE = Qt.ItemDataRole.UserRole + 3
+
     publish_changed = pyqtSignal(int)
 
     def __init__(self, table, column_count: int, parent=None):
@@ -24,6 +40,8 @@ class PointsTableModel(QAbstractTableModel):
         self._header_foregrounds: Dict[int, QColor] = {}
         self._cell_overrides: Dict[Tuple[int, int], Dict[str, Any]] = {}
         self._publish_overrides: Dict[int, Dict[str, Any]] = {}
+        # key: (row, time_col) — 服务表入参/出参时间分列缓存
+        self._freshness_level_by_row: Dict[Tuple[int, int], int] = {}
         self._update_theme_colors()
 
     def _update_theme_colors(self) -> None:
@@ -38,34 +56,30 @@ class PointsTableModel(QAbstractTableModel):
             self._publish_time_color = QColor(82, 82, 82)
             self._index_color = QColor(38, 38, 38)
 
+        # 新鲜度颜色（轻量视觉表现，引用 design tokens）
+        from utils.design_tokens import color as design_color
+        self._freshness_normal_color = QColor(design_color("primary"))        # 🟢 正常：主色（teal）圆点+文本
+        self._freshness_delayed_color = QColor(design_color("muted"))         # 🟡 延迟：略暗淡（灰）
+        self._freshness_abnormal_color = QColor(design_color("destructive"))  # 🔴 异常：警告色（红）
+        self._freshness_nodata_color = QColor(design_color("muted"))          # ⚪ 无数据：灰色占位
+
+        # 次体颜色：上报策略等次要信息列
+        if is_app_dark():
+            self._text_secondary_color = QColor(199, 199, 199)
+        else:
+            self._text_secondary_color = QColor(82, 82, 82)
+
     def apply_theme(self) -> None:
         """主题切换后刷新视口内单元格与表头文字颜色。"""
         self._update_theme_colors()
+        self._header_foregrounds.clear()
         for key in list(self._cell_overrides.keys()):
             if key[1] == self.COL_INDEX:
                 del self._cell_overrides[key]
-        table = self._table
-        if hasattr(table, "viewport_row_range"):
-            try:
-                top, bottom = table.viewport_row_range(buffer=8)
-            except (RuntimeError, Exception):
-                top, bottom = -1, -1
-            if top <= bottom and self._display_rows > 0:
-                roles = [
-                    Qt.ItemDataRole.DisplayRole,
-                    Qt.ItemDataRole.ForegroundRole,
-                    Qt.ItemDataRole.BackgroundRole,
-                ]
-                self.dataChanged.emit(
-                    self.index(top, 0),
-                    self.index(
-                        min(bottom, self._display_rows - 1),
-                        self._column_count - 1,
-                    ),
-                    roles,
-                )
-                return
         self.refresh_all()
+        if self._horizontal_header_labels:
+            last = len(self._horizontal_header_labels) - 1
+            self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, last)
 
     # ------------------------------------------------------------------ rows
     def rowCount(self, parent=QModelIndex()) -> int:
@@ -265,6 +279,9 @@ class PointsTableModel(QAbstractTableModel):
         if self._is_add_row(row):
             return None
 
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return self._tooltip_for_cell(row, col)
+
         if col == self.COL_CHECK:
             if role == Qt.ItemDataRole.CheckStateRole:
                 checked = bool(getattr(table, 'checkbox_states', {}).get(row, False))
@@ -296,12 +313,23 @@ class PointsTableModel(QAbstractTableModel):
                         val = str(view.get("publish_val", "") or "").strip()
                         return self._hyperlink_color if val else None
                 if col == pub_cols[1]:
+                    ts_text = str(view.get("publish_time", "") or "").strip()
+                    if not editing:
+                        level = self._calculate_freshness_level(row)
+                        handled, value = self._freshness_cell_data(
+                            role,
+                            ts_text=ts_text,
+                            level=level,
+                            is_online_status=self._is_online_status_point(row),
+                            editing=False,
+                        )
+                        if handled:
+                            return value
                     if role == Qt.ItemDataRole.DisplayRole:
-                        ts_text = str(view.get("publish_time", "") or "").strip()
-                        return ts_text if ts_text else ""
+                        return ts_text
                     if role == Qt.ItemDataRole.ForegroundRole:
-                        if str(view.get("publish_time", "") or "").strip():
-                            return self._publish_time_color
+                        return self._publish_time_color if ts_text else None
+                    if role == self.FRESHNESS_DOT_ROLE:
                         return None
             if editing:
                 pub = self._publish_overrides.get(row)
@@ -330,11 +358,107 @@ class PointsTableModel(QAbstractTableModel):
                             if str(pub.get('publish_time', '') or '').strip():
                                 return self._publish_time_color
                             return None
+            # 无快照且非编辑：无数据占位（仅发布时间列）
+            if not view and not editing and col == pub_cols[1]:
+                level = self._calculate_freshness_level(row)
+                handled, value = self._freshness_cell_data(
+                    role,
+                    ts_text="",
+                    level=level,
+                    is_online_status=False,
+                    editing=False,
+                )
+                if handled:
+                    return value
             if role == Qt.ItemDataRole.ForegroundRole and col == pub_cols[1]:
                 return None
             return '' if role == Qt.ItemDataRole.DisplayRole else None
 
+        # 事件「输出测点」列：可导航时与发布值同色超链接
+        if (
+            getattr(table, 'is_event_data', False)
+            and col == 6
+            and role in (Qt.ItemDataRole.UserRole, Qt.ItemDataRole.ForegroundRole)
+        ):
+            point = self._point_at_row(row)
+            if point and self._event_output_point_nav_key(point):
+                if role == Qt.ItemDataRole.UserRole:
+                    return "hyperlink"
+                return self._hyperlink_color
+            return None
+
+        # 服务「入参值/出参值」列：有值时可点开历史抽屉（同发布值）
+        if (
+            getattr(table, "is_service_data", False)
+            and col in (5, 8)
+            and role
+            in (Qt.ItemDataRole.UserRole, Qt.ItemDataRole.ForegroundRole)
+        ):
+            point = self._point_at_row(row)
+            if point:
+                io_val = (
+                    self._service_input_display(point)[0]
+                    if col == 5
+                    else self._service_output_display(point)[0]
+                )
+                if str(io_val or "").strip():
+                    if role == Qt.ItemDataRole.UserRole:
+                        return "hyperlink"
+                    return self._hyperlink_color
+            return None
+
+        # 服务「入参时间/出参时间」：复用测点发布时间新鲜度
+        if (
+            getattr(table, "is_service_data", False)
+            and col in (6, 9)
+            and role
+            in (
+                Qt.ItemDataRole.DisplayRole,
+                Qt.ItemDataRole.ForegroundRole,
+                self.FRESHNESS_DOT_ROLE,
+            )
+        ):
+            editing = row in getattr(table, "editing_rows", set())
+            if not editing:
+                point = self._point_at_row(row)
+                if point:
+                    _ts_ms, ts_text, param_key = self._service_io_snapshot_meta(
+                        point, output=(col == 9)
+                    )
+                    # 无时间戳时保持空占位（不显示测点表的「—」）
+                    if str(ts_text or "").strip():
+                        level = self._calculate_service_io_freshness_level(row, col)
+                        handled, value = self._freshness_cell_data(
+                            role,
+                            ts_text=ts_text,
+                            level=level,
+                            is_online_status=self._is_online_status_key(param_key),
+                            editing=False,
+                        )
+                        if handled:
+                            return value
+                    elif role == self.FRESHNESS_DOT_ROLE:
+                        return None
+                    elif role == Qt.ItemDataRole.ForegroundRole:
+                        return None
+                    # DisplayRole：落回下方 _display_text_for_column（空串）
+
         if role != Qt.ItemDataRole.DisplayRole and col != self.COL_INDEX:
+            # 上报策略 / 读写列仅测点表有；服务/事件同号列是发布时间或操作，勿串标签
+            sync_col = self._column_for_field("sync")
+            rw_col = self._column_for_field("readWrite")
+            if sync_col is not None and col == sync_col:
+                if role == Qt.ItemDataRole.ForegroundRole:
+                    return self._text_secondary_color
+                if role == self.SYNC_TAGS_ROLE:
+                    return self._sync_tags_for_row(row)
+            if (
+                rw_col is not None
+                and col == rw_col
+                and role == self.READ_WRITE_ROLE
+            ):
+                point = self._point_at_row(row)
+                return self._read_write_tag(point)
             return None
 
         if col == self.COL_INDEX:
@@ -522,11 +646,18 @@ class PointsTableModel(QAbstractTableModel):
         rows = sorted(r for r in row_map if 0 <= r < self._display_rows)
         if not rows:
             return
-        left, right = pub_cols[0], pub_cols[1]
+        for row in rows:
+            self._clear_freshness_cache_for_row(row)
+        # 服务表：入参值/时间(5/6) + 隐藏发布列(10/11)
+        if getattr(self._table, "is_service_data", False):
+            left, right = 5, 11
+        else:
+            left, right = pub_cols[0], pub_cols[1]
         roles = [
             Qt.ItemDataRole.DisplayRole,
             Qt.ItemDataRole.ForegroundRole,
             Qt.ItemDataRole.UserRole,
+            self.FRESHNESS_DOT_ROLE,
         ]
         seg_start = rows[0]
         seg_prev = rows[0]
@@ -555,17 +686,75 @@ class PointsTableModel(QAbstractTableModel):
         pub_cols = self._publish_column_indices()
         if not pub_cols:
             return
-        left, right = pub_cols[0], pub_cols[1]
+        # 服务表：入参值/时间随 data_type=service 快照一并刷新
+        if getattr(self._table, "is_service_data", False):
+            left, right = 5, 11
+        else:
+            left, right = pub_cols[0], pub_cols[1]
         roles = [
             Qt.ItemDataRole.DisplayRole,
             Qt.ItemDataRole.ForegroundRole,
             Qt.ItemDataRole.UserRole,
+            self.FRESHNESS_DOT_ROLE,
         ]
+        self._freshness_level_by_row.clear()
         self.dataChanged.emit(
             self.index(0, left),
             self.index(self._display_rows - 1, right),
             roles,
         )
+
+    def refresh_visible_publish_freshness(
+        self, top_row: int | None = None, bottom_row: int | None = None
+    ) -> int:
+        """视口发布时间列新鲜度刷新：仅 level 变化时 emit dataChanged。
+
+        Returns:
+            实际触发重绘的行数（任一时间列变化即计 1）。
+        """
+        if self._display_rows <= 0:
+            return 0
+        pub_cols = self._publish_column_indices()
+        if not pub_cols:
+            return 0
+        is_service = bool(getattr(self._table, "is_service_data", False))
+        # 服务表隐藏「发布时间」，新鲜度落在入参时间(6)/出参时间(9)
+        time_cols = (6, 9) if is_service else (pub_cols[1],)
+        if top_row is None or bottom_row is None:
+            viewport_range = getattr(self._table, "viewport_row_range", None)
+            if callable(viewport_range):
+                top_row, bottom_row = viewport_range(buffer=0)
+            else:
+                top_row, bottom_row = 0, self._display_rows - 1
+        top = max(0, int(top_row or 0))
+        bottom = min(self._display_rows - 1, int(bottom_row if bottom_row is not None else -1))
+        if top > bottom:
+            return 0
+
+        roles = [
+            Qt.ItemDataRole.DisplayRole,
+            Qt.ItemDataRole.ForegroundRole,
+            self.FRESHNESS_DOT_ROLE,
+        ]
+        changed = 0
+        for row in range(top, bottom + 1):
+            row_changed = False
+            for time_col in time_cols:
+                if is_service:
+                    level = self._calculate_service_io_freshness_level(row, time_col)
+                else:
+                    level = self._calculate_freshness_level(row)
+                cache_key = (row, time_col)
+                prev = self._freshness_level_by_row.get(cache_key)
+                if prev == level:
+                    continue
+                self._freshness_level_by_row[cache_key] = level
+                idx = self.index(row, time_col)
+                self.dataChanged.emit(idx, idx, roles)
+                row_changed = True
+            if row_changed:
+                changed += 1
+        return changed
 
     def merge_publish_prefetch(self, prefetch: Dict[str, Dict[str, Any]], top_row: int, bottom_row: int) -> None:
         """将预取结果写入 PublishSnapshotStore 并刷新视口行。"""
@@ -695,12 +884,258 @@ class PointsTableModel(QAbstractTableModel):
         )
         return {"publish_val": publish_val, "publish_time": publish_time}
 
+    def _is_online_status_point(self, row: int) -> bool:
+        """判断指定行的测点是否为 @online_status 在线状态测点。
+
+        @online_status 测点始终使用当前时间戳，正常态也需显示时间格式。
+        """
+        point = self._point_at_row(row)
+        if not point:
+            return False
+        return self._is_online_status_key(str(point.get("key", "") or ""))
+
+    @staticmethod
+    def _is_online_status_key(key: str) -> bool:
+        from utils.mqtt_processing.timestamp_manager import ONLINE_STATUS_POINT_KEY
+
+        return str(key or "").strip() == ONLINE_STATUS_POINT_KEY
+
+    def _clear_freshness_cache_for_row(self, row: int) -> None:
+        to_del = [k for k in self._freshness_level_by_row if k[0] == row]
+        for k in to_del:
+            self._freshness_level_by_row.pop(k, None)
+
+    def _freshness_cell_data(
+        self,
+        role: int,
+        *,
+        ts_text: str,
+        level: int,
+        is_online_status: bool,
+        editing: bool,
+    ) -> Tuple[bool, Any]:
+        """发布时间新鲜度展示：返回 (handled, value)。"""
+        if role not in (
+            Qt.ItemDataRole.DisplayRole,
+            Qt.ItemDataRole.ForegroundRole,
+            self.FRESHNESS_DOT_ROLE,
+        ):
+            return False, None
+
+        text = str(ts_text or "").strip()
+        if text:
+            if not editing:
+                if level == self._FRESHNESS_NORMAL:
+                    if is_online_status:
+                        if role == Qt.ItemDataRole.DisplayRole:
+                            return True, text
+                        if role == Qt.ItemDataRole.ForegroundRole:
+                            return True, self._publish_time_color
+                        return True, {"symbol": "●", "color": self._freshness_normal_color}
+                    if role == Qt.ItemDataRole.DisplayRole:
+                        return True, "● 正常"
+                    if role == Qt.ItemDataRole.ForegroundRole:
+                        return True, self._freshness_normal_color
+                    return True, None
+                if level == self._FRESHNESS_DELAYED:
+                    if role == Qt.ItemDataRole.DisplayRole:
+                        return True, "● 延迟"
+                    if role == Qt.ItemDataRole.ForegroundRole:
+                        return True, self._freshness_delayed_color
+                    return True, None
+                if level == self._FRESHNESS_ABNORMAL:
+                    if role == Qt.ItemDataRole.DisplayRole:
+                        return True, text
+                    if role == Qt.ItemDataRole.ForegroundRole:
+                        return True, self._publish_time_color
+                    return True, {"symbol": "●", "color": self._freshness_abnormal_color}
+            # 编辑态或 OFF：时间 + 默认色
+            if role == Qt.ItemDataRole.DisplayRole:
+                return True, text
+            if role == Qt.ItemDataRole.ForegroundRole:
+                return True, self._publish_time_color
+            return True, None
+
+        if not editing and level == self._FRESHNESS_NODATA:
+            if role == Qt.ItemDataRole.DisplayRole:
+                return True, "—"
+            if role == Qt.ItemDataRole.ForegroundRole:
+                return True, self._freshness_nodata_color
+            return True, None
+        if role == Qt.ItemDataRole.DisplayRole:
+            return True, ""
+        if role == Qt.ItemDataRole.ForegroundRole:
+            return True, None
+        return True, None
+
+    def _lookup_device_point(self, key: str) -> Optional[dict]:
+        key = str(key or "").strip()
+        if not key:
+            return None
+        supplier = getattr(self._table, "device_points_supplier", None)
+        device_points = None
+        if callable(supplier):
+            try:
+                device_points = supplier()
+            except Exception:
+                device_points = None
+        if not isinstance(device_points, list):
+            return None
+        for p in device_points:
+            if isinstance(p, dict) and str(p.get("key", "") or "") == key:
+                return p
+        return None
+
+    def _service_io_snapshot_meta(
+        self, point: dict, *, output: bool
+    ) -> Tuple[int, str, str]:
+        """服务入/出参时间元数据：(ts_ms, formatted_text, param_key)。"""
+        from components.common.service_input_keys import parse_service_input_keys
+        from utils.service_publish_keys import make_service_publish_key
+
+        table = self._table
+        raw = point.get("val") if output else point.get("key")
+        param_keys = parse_service_input_keys(raw)
+        sid = str(point.get("identifier", "") or "").strip()
+        store = getattr(table, "publish_snapshot_store", None)
+        best_ts = 0
+        best_pk = ""
+        if store is not None and sid and param_keys:
+            for pk in param_keys:
+                composite = make_service_publish_key(sid, pk)
+                if not composite:
+                    continue
+                snap = store.get(composite)
+                if snap is None:
+                    continue
+                try:
+                    ts = int(snap.ts or 0)
+                except (TypeError, ValueError):
+                    ts = 0
+                if ts > best_ts:
+                    best_ts = ts
+                    best_pk = str(pk)
+        if best_ts > 0:
+            return (
+                best_ts,
+                self._format_service_placeholder_ts(table, best_ts),
+                best_pk or (param_keys[0] if param_keys else ""),
+            )
+
+        fallback_field = "output_ts" if output else "input_ts"
+        raw_ts = point.get(fallback_field, "")
+        ts_text = self._format_service_placeholder_ts(table, raw_ts)
+        ts_ms = 0
+        try:
+            if raw_ts not in (None, "", 0, "0"):
+                ts_ms = int(float(raw_ts))
+        except (TypeError, ValueError):
+            ts_ms = 0
+        return ts_ms, ts_text, param_keys[0] if param_keys else ""
+
+    def _calculate_service_io_freshness_level(self, row: int, col: int) -> int:
+        """服务入参/出参时间新鲜度：周期取关联测点 loop。"""
+        from utils.publish_freshness import freshness_level_from_ts
+        from utils.sync_config_helper import get_first_loop_period_ms, normalize_read_write
+
+        point = self._point_at_row(row)
+        if not point:
+            return self._FRESHNESS_OFF
+        ts_ms, ts_text, param_key = self._service_io_snapshot_meta(
+            point, output=(col == 9)
+        )
+        if ts_ms <= 0:
+            return self._FRESHNESS_NODATA if not ts_text else self._FRESHNESS_OFF
+
+        device_pt = self._lookup_device_point(param_key) if param_key else None
+        if device_pt is not None and normalize_read_write(device_pt) == "w":
+            return self._FRESHNESS_OFF
+        period_ms = get_first_loop_period_ms(device_pt) if device_pt else None
+        return freshness_level_from_ts(ts_ms, period_ms=period_ms)
+
+    def _period_ms_for_freshness(self, point: dict):
+        """新鲜度周期 T：测点/服务用自身 loop；事件用输出测点 loop。"""
+        from utils.sync_config_helper import get_first_loop_period_ms
+
+        table = self._table
+        if not getattr(table, "is_event_data", False):
+            return get_first_loop_period_ms(point)
+
+        out_key = ""
+        if hasattr(table, "extract_publish_key_from_point"):
+            out_key = str(table.extract_publish_key_from_point(point) or "")
+        if not out_key:
+            out_key = self._event_output_point_nav_key(point) or ""
+        if not out_key:
+            return None
+
+        device_pt = self._lookup_device_point(out_key)
+        if device_pt is None:
+            return None
+        return get_first_loop_period_ms(device_pt)
+
+    def _calculate_freshness_level(self, row: int) -> int:
+        """基于上报周期与发布时间戳计算发布时间新鲜度等级。
+
+        测点/服务/事件统一：NORMAL = Δt < T+5s；DELAYED = Δt < 3T；否则 ABNORMAL。
+        事件行的 T 取输出测点 loop 周期（找不到则默认 60s）。
+        只写测点：返回 OFF（不显示新鲜度）。
+        无数据（ts=0 或无快照）：返回 NODATA。
+        """
+        from utils.publish_freshness import freshness_level_from_ts
+        from utils.sync_config_helper import normalize_read_write
+
+        table = self._table
+        point = self._point_at_row(row)
+        if not point:
+            return self._FRESHNESS_OFF
+
+        # 只写测点不显示新鲜度状态
+        if normalize_read_write(point) == 'w':
+            return self._FRESHNESS_OFF
+
+        # 获取发布快照
+        key = table.extract_publish_key_from_point(point)
+        if not key:
+            return self._FRESHNESS_OFF
+        store = getattr(table, "publish_snapshot_store", None)
+        if store is None:
+            return self._FRESHNESS_OFF
+        snap = store.get(key)
+        if snap is None or snap.ts <= 0:
+            return self._FRESHNESS_NODATA
+
+        period_ms = self._period_ms_for_freshness(point)
+        return freshness_level_from_ts(
+            snap.ts,
+            period_ms=period_ms,
+        )
+
+    def _sync_tags_for_row(self, row: int) -> list[dict]:
+        """返回该行测点的上报策略标签列表（供委托绘制彩色 Tag）。"""
+        point = self._point_at_row(row)
+        if not point:
+            return []
+        from utils.sync_config_helper import get_sync_tags
+        return get_sync_tags(point)
+
+    def _read_write_tag(self, point: dict) -> Optional[dict]:
+        """返回读写类型标签数据（供委托绘制胶囊形标签）。"""
+        from utils.sync_config_helper import normalize_read_write
+        rw = normalize_read_write(point)
+        mapping = {
+            'r': {'tag': '只读', 'color_key': 'read_write_r'},
+            'w': {'tag': '只写', 'color_key': 'read_write_w'},
+            'rw': {'tag': '读写', 'color_key': 'read_write_rw'},
+        }
+        return mapping.get(rw)
+
     def _publish_column_indices(self) -> Optional[Tuple[int, int]]:
         table = self._table
         if getattr(table, 'is_event_data', False):
             return 7, 8
         if getattr(table, 'is_service_data', False):
-            return 6, 7
+            return 10, 11
         return 5, 6
 
     def _column_for_field(self, field: str) -> Optional[int]:
@@ -708,18 +1143,154 @@ class PointsTableModel(QAbstractTableModel):
         if getattr(table, 'is_event_data', False):
             mapping = {
                 'type': 2, 'code': 3, 'key': 4, 'expression': 5, 'val': 6,
-                'publish_val': 7, 'ts': 8,
+                'publish_val': 7, 'ts': 8, 'started': 9, 'is_started': 9,
             }
         elif getattr(table, 'is_service_data', False):
             mapping = {
-                'ServiceName': 2, 'identifier': 3, 'key': 4, 'val': 5,
-                'publish_val': 6, 'ts': 7,
+                '_name': 2, 'ServiceName': 2, 'identifier': 3, 'key': 4,
+                'input_val': 5, 'input_ts': 6, 'val': 7,
+                'output_val': 8, 'output_ts': 9,
+                'publish_val': 10, 'ts': 11,
             }
         else:
             mapping = {
-                '_name': 2, 'key': 3, 'val': 4, 'publish_val': 5, 'ts': 6,
+                '_name': 2, 'key': 3, 'val': 4, 'publish_val': 5, 'ts': 6, 'sync': 7, 'readWrite': 8,
             }
         return mapping.get(field)
+
+    def _action_column_index(self) -> int:
+        table = self._table
+        fn = getattr(table, "_action_column_index", None)
+        if callable(fn):
+            return int(fn())
+        if getattr(table, "is_event_data", False):
+            return 10
+        if getattr(table, "is_service_data", False):
+            return 12
+        return 9
+
+    def _cell_display_text(self, row: int, col: int) -> str:
+        if self._is_add_row(row):
+            return ''
+        override = None if col == self.COL_INDEX else self._cell_overrides.get((row, col))
+        if override:
+            return str(override.get('text', '') or '')
+        text = self.data(self.index(row, col), Qt.ItemDataRole.DisplayRole)
+        return str(text) if text is not None else ''
+
+    def _tooltip_for_cell(self, row: int, col: int) -> str | None:
+        if col == self.COL_CHECK or col == self._action_column_index():
+            return None
+        # 事件「是否发布」为开关控件，不显示文本 tooltip
+        if getattr(self._table, 'is_event_data', False) and col == 9:
+            return None
+        full = self._cell_display_text(row, col)
+        if not full:
+            return None
+        table = self._table
+        try:
+            col_w = table.horizontalHeader().sectionSize(col)
+            if col_w <= 0:
+                return None
+            padding = 16
+            available = max(0, col_w - padding)
+            fm = table.fontMetrics()
+            elided = fm.elidedText(full, Qt.TextElideMode.ElideRight, available)
+            if elided == full:
+                return None
+        except (RuntimeError, AttributeError):
+            return full
+        return full
+
+    @staticmethod
+    def _event_output_point_nav_key(point: dict) -> str:
+        """事件行用于跳转测点的标识：优先 outParams.key，空则回退 val。"""
+        if not isinstance(point, dict):
+            return ""
+        op = point.get("outParams") or []
+        first = op[0] if isinstance(op, list) and op else {}
+        if not isinstance(first, dict):
+            return ""
+        key = str(first.get("key", "") or "").strip()
+        if key:
+            return key
+        return str(first.get("val", "") or "").strip()
+
+    @staticmethod
+    def _format_service_placeholder_ts(table, raw_ts) -> str:
+        """Format service input/output timestamp placeholder columns."""
+        if raw_ts in (None, '', 0, '0'):
+            return ''
+        fmt = getattr(table, 'data_formatter', None)
+        if fmt is not None and hasattr(fmt, 'format_timestamp'):
+            try:
+                return str(fmt.format_timestamp(raw_ts) or '')
+            except Exception:
+                pass
+        formatter = getattr(table, "format_timestamp", None)
+        if callable(formatter):
+            try:
+                return str(formatter(raw_ts) or "")
+            except Exception:
+                pass
+        return str(raw_ts)
+
+    def _service_io_display_from_keys(
+        self, point: dict, param_keys: list, *, fallback_val_field: str, fallback_ts_field: str
+    ) -> tuple[str, str]:
+        """按复合 key 列表从 PublishSnapshotStore 取服务入/出参展示。"""
+        table = self._table
+        from utils.service_publish_keys import make_service_publish_key
+
+        sid = str(point.get("identifier", "") or "").strip()
+        store = getattr(table, "publish_snapshot_store", None)
+        vals: list[str] = []
+        best_ts = 0
+        if store is not None and sid and param_keys:
+            for pk in param_keys:
+                composite = make_service_publish_key(sid, pk)
+                if not composite:
+                    continue
+                snap = store.get(composite)
+                if snap is None:
+                    continue
+                vals.append(str(snap.publish_val or ""))
+                try:
+                    ts = int(snap.ts or 0)
+                except (TypeError, ValueError):
+                    ts = 0
+                if ts > best_ts:
+                    best_ts = ts
+        if vals:
+            return " · ".join(vals), self._format_service_placeholder_ts(
+                table, best_ts if best_ts > 0 else ""
+            )
+        return (
+            str(point.get(fallback_val_field, "") or ""),
+            self._format_service_placeholder_ts(table, point.get(fallback_ts_field, "")),
+        )
+
+    def _service_input_display(self, point: dict) -> tuple[str, str]:
+        """服务入参值/时间：优先 PublishSnapshotStore 复合 key，否则回退 row 字段。"""
+        from components.common.service_input_keys import parse_service_input_keys
+
+        return self._service_io_display_from_keys(
+            point,
+            parse_service_input_keys(point.get("key")),
+            fallback_val_field="input_val",
+            fallback_ts_field="input_ts",
+        )
+
+    def _service_output_display(self, point: dict) -> tuple[str, str]:
+        """服务出参值/时间：优先 PublishSnapshotStore 复合 key，否则回退 row 字段。"""
+        from components.common.service_input_keys import parse_service_input_keys
+
+        return self._service_io_display_from_keys(
+            point,
+            parse_service_input_keys(point.get("val")),
+            fallback_val_field="output_val",
+            fallback_ts_field="output_ts",
+        )
 
     def _display_text_for_column(self, col: int, point: dict, row: int) -> str:
         table = self._table
@@ -740,6 +1311,9 @@ class PointsTableModel(QAbstractTableModel):
                 op = point.get('outParams', [{}])
                 val = op[0].get('val', '') if op else ''
                 return table._get_display_text(val)
+            if col == 9:
+                # 「是否发布」由 ToggleSwitch 渲染，文本列留空
+                return ''
             return ''
 
         if getattr(table, 'is_service_data', False):
@@ -752,11 +1326,19 @@ class PointsTableModel(QAbstractTableModel):
                 key = point.get('key', '')
                 return format_service_input_keys_for_table(key)
             if col == 5:
+                return self._service_input_display(point)[0]
+            if col == 6:
+                return self._service_input_display(point)[1]
+            if col == 7:
                 from components.common.service_input_keys import format_service_input_keys_for_table
                 val = point.get('val', '')
                 if val is None or val == 'None':
                     return ''
                 return format_service_input_keys_for_table(val)
+            if col == 8:
+                return self._service_output_display(point)[0]
+            if col == 9:
+                return self._service_output_display(point)[1]
             return ''
 
         if col == 2:
@@ -773,4 +1355,10 @@ class PointsTableModel(QAbstractTableModel):
             if unit and unit != 'None' and text:
                 return f"{text}  {unit}"
             return text
+        if col == 7:
+            from utils.sync_config_helper import format_sync_for_table
+            return format_sync_for_table(point)
+        if col == 8:
+            tag = self._read_write_tag(point)
+            return tag.get('tag', '') if tag else ''
         return ''

@@ -1,9 +1,8 @@
-from PyQt6.QtCore import QObject, pyqtSignal, QMutex, QMutexLocker, QThreadPool, QTimer, QRunnable, QThread
+from PyQt6.QtCore import QObject, pyqtSignal, QMutex, QMutexLocker, QThreadPool, QRunnable, QThread, QTimer
 from components.file_handling_abstract import FileHandlingAbstract
 from utils.file_info_cache import global_file_info_cache
 from utils.file_handler import global_file_handler
 from utils.logger import global_logger, debug_log
-from utils.config_manager import global_config_manager
 from utils.path_manager import global_path_manager
 import os
 import time
@@ -218,6 +217,9 @@ class DataManager(QObject):
         self._disabled_cache_ttl = 5
         self._cached_tab_title_for_disabled = None
         self._incremental_load = False
+        self._pending_chunk_append: list = []
+        self._append_chunk_timer: QTimer | None = None
+        self._append_frame_count = 0
 
     @staticmethod
     def _can_tail_append(old_items, new_items) -> bool:
@@ -374,6 +376,81 @@ class DataManager(QObject):
         self._pending_workers.append(worker)
         self.thread_pool.start(worker)
 
+    def append_items_chunked(self, new_items) -> None:
+        """opt=8：将新设备卡片分帧追加到列表（主线程调用，每帧上限 N）。"""
+        normalized = self.normalize_items(new_items)
+        if not normalized:
+            return
+
+        with QMutexLocker(self._data_mutex):
+            existing = {item[0] for item in self.all_items}
+            to_add = [item for item in normalized if item[0] not in existing]
+            if not to_add:
+                return
+            # 去重待追加队列
+            pending_names = {item[0] for item in self._pending_chunk_append}
+            for item in to_add:
+                if item[0] not in pending_names:
+                    self._pending_chunk_append.append(item)
+                    pending_names.add(item[0])
+
+        if self._append_chunk_timer is None:
+            self._append_chunk_timer = QTimer(self)
+            self._append_chunk_timer.setInterval(16)
+            self._append_chunk_timer.timeout.connect(self._flush_append_chunk)
+        if not self._append_chunk_timer.isActive():
+            self._append_chunk_timer.start()
+            # 立即冲一帧，降低首批可见延迟
+            self._flush_append_chunk()
+
+    def _flush_append_chunk(self) -> None:
+        from utils.runtime_tuning import opt8_ui_append_per_frame
+
+        n = opt8_ui_append_per_frame()
+        emit_chunk: list = []
+        with QMutexLocker(self._data_mutex):
+            if self._pending_chunk_append:
+                chunk = self._pending_chunk_append[:n]
+                del self._pending_chunk_append[:n]
+                existing = {item[0] for item in self.all_items}
+                chunk = [item for item in chunk if item[0] not in existing]
+                if chunk:
+                    self.all_items.extend(chunk)
+                    filter_text = getattr(self, "_last_filter_text", "") or ""
+                    if filter_text:
+                        lowered = filter_text.lower()
+                        matched = [
+                            item
+                            for item in chunk
+                            if lowered in str(item[0]).lower()
+                            or lowered in str(item[4]).lower()
+                            or lowered in str(item[5]).lower()
+                        ]
+                        if matched:
+                            self.items.extend(matched)
+                            self._build_file_index_map()
+                            emit_chunk = matched
+                    else:
+                        # items 可能与 all_items 曾共享同一 list；勿再 extend 一次
+                        if self.items is not self.all_items:
+                            self.items.extend(chunk)
+                        self._build_file_index_map()
+                        emit_chunk = chunk
+            remaining = len(self._pending_chunk_append)
+
+        if emit_chunk:
+            self._append_frame_count += 1
+            self.items_appended.emit(emit_chunk)
+            self.files_updated.emit()
+
+        if remaining <= 0 and self._append_chunk_timer is not None:
+            self._append_chunk_timer.stop()
+            if self._append_frame_count:
+                global_logger.debug(
+                    f"opt8_ui_append_frames={self._append_frame_count} tab={self.tab_title}"
+                )
+                self._append_frame_count = 0
+
     def on_load_error(self, message, tab_title, request_id):
         """文件加载失败回调"""
         if request_id != self._current_request_id:
@@ -429,10 +506,11 @@ class DataManager(QObject):
         incremental_append = None
         with QMutexLocker(self._data_mutex):
             file_items = self.normalize_items(file_items)
-            if self._incremental_load and self._can_tail_append(self.all_items, file_items):
+            # 非 incremental 请求也优先尾部追加，避免千级设备全量 set_items
+            if self._can_tail_append(self.all_items, file_items):
                 incremental_append = file_items[len(self.all_items) :]
             self.all_items = file_items
-            self.items = file_items
+            self.items = list(file_items)
             self._build_file_index_map()
         self._incremental_load = False
 
@@ -513,7 +591,7 @@ class DataManager(QObject):
         search_text = self._last_filter_text.lower()
 
         if not search_text:
-            self.items = self.all_items
+            self.items = list(self.all_items)
             self._build_file_index_map()
         else:
             filtered_items = []

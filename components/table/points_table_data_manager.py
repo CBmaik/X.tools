@@ -86,6 +86,14 @@ class PointsTableDataManager:
                 f"数据索引: {data_row_index}, 单行更新: {success}"
             )
 
+            # 事件数据保存后失效事件报文上报索引，使新条件即时生效
+            if self.table.is_event_data:
+                try:
+                    from utils.mqtt.event_report_manager import global_event_report_manager
+                    global_event_report_manager.invalidate(file_path)
+                except Exception:
+                    pass
+
             # 显示保存结果提示
             if self.table.tooltip:
                 self.table.tooltip.show_tooltip("保存成功！", status="success")
@@ -158,12 +166,14 @@ class PointsTableDataManager:
         mapped_value = ''
         if self.table.cellWidget(row, val_col_index):
             value_widget = self.table.cellWidget(row, val_col_index)
-            # 检查是否为服务数据的输入框
-            if self.table.is_service_data and hasattr(value_widget, 'text'):
-                mapped_value = value_widget.text().strip()
-            elif hasattr(value_widget, 'get_value'):
-                # 普通测点数据的自定义编辑组件
+            if hasattr(value_widget, 'get_value'):
                 mapped_value = value_widget.get_value()
+                if mapped_value is None:
+                    mapped_value = ''
+                else:
+                    mapped_value = str(mapped_value).strip()
+            elif self.table.is_service_data and hasattr(value_widget, 'text'):
+                mapped_value = value_widget.text().strip()
         return mapped_value
     
     def _save_event_data(self, row):
@@ -252,8 +262,8 @@ class PointsTableDataManager:
         else:
             key = self.table.get_cell_text(row, key_col_index)
 
-        # 获取值配置
-        val_col_index = 6 if self.table.is_event_data else (5 if self.table.is_service_data else 4)
+        # 获取值配置（服务：出参测点列 7）
+        val_col_index = 6 if self.table.is_event_data else (7 if self.table.is_service_data else 4)
         mapped_value = self._get_value_from_widget(row, val_col_index)
 
         # ✅ 关键修复：使用统一的索引映射方法（消除重复代码）
@@ -857,7 +867,7 @@ class PointsTableDataManager:
 
             val = original_point.get('val', '')
             display_text = format_service_input_keys_for_table(val)
-            self.table.item(row, 5).setText(display_text)
+            self.table.item(row, 7).setText(display_text)
         else:
             # 恢复普通测点数据
             self.table.item(row, 2).setText(str(original_point.get('_name', '')))

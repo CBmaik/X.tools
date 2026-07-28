@@ -21,6 +21,14 @@ def _resolve_dark(dark: bool | None) -> bool:
     return is_app_dark()
 
 
+def combo_down_arrow_path(*, dark: bool | None = None) -> str:
+    """下拉箭头图标：深色主题用白箭头，浅色主题用深色箭头。"""
+    from utils.path_manager import global_path_manager
+
+    name = "down_arrow.svg" if _resolve_dark(dark) else "down_arrow_dark.svg"
+    return global_path_manager.get_icon_path(name).replace("\\", "/")
+
+
 def flat_panel_stylesheet(
     *,
     radius_px: int | None = None,
@@ -143,9 +151,10 @@ def flat_combo_stylesheet(
     down_arrow_path = down_arrow_path.replace("\\", "/")
     resolved = _resolve_dark(dark)
     r = radius_px if radius_px is not None else radius("sm")
-    
-    if not resolved:
-        down_arrow_path = down_arrow_path.replace("down_arrow.svg", "down_arrow_dark.svg")
+
+    # 浅色主题强制深色箭头；若调用方已传入 dark 版路径则保持
+    if not resolved and "down_arrow_dark.svg" not in down_arrow_path:
+        down_arrow_path = combo_down_arrow_path(dark=False)
     
     if inset and not resolved:
         bg = color("surface-inset", dark=False)
@@ -202,16 +211,19 @@ QComboBox QAbstractItemView {{
     border-radius: {r}px;
     padding: 4px;
     selection-background-color: {item_sel};
+    selection-color: {fg};
     outline: none;
 }}
 QComboBox QAbstractItemView::item {{
     padding: 6px 10px;
     min-height: 22px;
     border-radius: 4px;
+    color: {fg};
 }}
 QComboBox QAbstractItemView::item:hover,
 QComboBox QAbstractItemView::item:selected {{
     background-color: {item_sel};
+    color: {fg};
 }}"""
 
 
@@ -258,8 +270,8 @@ def _log_toolbar_inset_shell(*, dark: bool) -> dict[str, str]:
 def mqtt_log_toolbar_combo_stylesheet(*, down_arrow_path: str, dark: bool = False) -> str:
     """MQTT 日志工具栏下拉：与 mqtt_page 深色结构一致的 inset 胶囊。"""
     down_arrow_path = down_arrow_path.replace("\\", "/")
-    if not dark:
-        down_arrow_path = down_arrow_path.replace("down_arrow.svg", "down_arrow_dark.svg")
+    if not dark and "down_arrow_dark.svg" not in down_arrow_path:
+        down_arrow_path = combo_down_arrow_path(dark=False)
     shell = _log_toolbar_inset_shell(dark=dark)
     popup_bg = color("surface-elevated", dark=dark)
     item_sel = primary_rgba(0.18 if dark else 0.14, dark=dark)
@@ -347,12 +359,13 @@ def mqtt_log_search_line_stylesheet(*, dark: bool = False) -> str:
     border-top: {shell["border_top"]};
     border-radius: 12px;
     font-size: 12px;
-    padding: 0 12px;
+    padding: 0 28px 0 30px;
     height: 24px;
     min-height: 24px;
     max-height: 24px;
     min-width: 160px;
     outline: none;
+    text-align: left;
 }}
 QLineEdit#MqttLogSearchLine:hover {{
     border-color: {shell["border_hover"]};
@@ -363,6 +376,7 @@ QLineEdit#MqttLogSearchLine:focus {{
 }}
 QLineEdit#MqttLogSearchLine::placeholder {{
     color: {shell["placeholder"]};
+    text-align: left;
 }}"""
 
 
@@ -396,7 +410,9 @@ def mqtt_log_clear_chip_stylesheet(*, dark: bool = False) -> str:
     border-radius: 12px;
     font-size: 11px;
     font-weight: bold;
-    padding: 0px;
+    padding: 0;
+    margin: 0;
+    text-align: center;
     outline: none;
 }
 QPushButton:hover {
@@ -420,7 +436,9 @@ QPushButton:focus {
     border-radius: 12px;
     font-size: 11px;
     font-weight: bold;
-    padding: 0px;
+    padding: 0;
+    margin: 0;
+    text-align: center;
     outline: none;
 }}
 QPushButton:hover {{

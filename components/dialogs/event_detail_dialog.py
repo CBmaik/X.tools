@@ -1,13 +1,13 @@
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QWidget, QScrollArea,
+    QPushButton, QWidget,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
-from datetime import datetime
 
 from utils.style_manager import global_style_manager
 from utils.theme_palette import surface_primary, text_primary
 from components.trimmed_line_edit import TrimmedLineEdit
+from components.custom_scroll_area import CustomScrollArea
 from components.dialogs.base_dialog import ModalDialog
 from components.dialogs.dialog_chrome import install_dialog_chrome
 
@@ -220,7 +220,7 @@ class EventDetailDialog(ModalDialog):
         QTimer.singleShot(0, lambda d=edited_data: self.data_saved.emit(d))
     
     def _create_content_area(self):
-        scroll_area = QScrollArea()
+        scroll_area = CustomScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_style = global_style_manager.get_style("point_detail_dialog", "scroll_area")
@@ -540,14 +540,6 @@ class EventDetailDialog(ModalDialog):
     
     @staticmethod
     def format_timestamp(ts):
-        if ts and ts > 0:
-            try:
-                if ts > 10**12:
-                    ts = ts / 1000
-                return datetime.fromtimestamp(ts).strftime('%m-%d %H:%M:%S')
-            except (ValueError, OSError):
-                return str(ts)
-        elif ts == 0:
-            return '-'
-        else:
-            return str(ts)
+        from components.common.data_formatter import format_timestamp
+
+        return format_timestamp(ts, zero="-", on_error="str")

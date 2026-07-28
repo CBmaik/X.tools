@@ -1,0 +1,9 @@
+{
+  "name": "pagePerformance",
+  "version": "2.0.0",
+  "entry": "bin/perf-server.js",
+  "nodeRel": "node/node.exe",
+  "defaultPort": 17890,
+  "browsersPath": "ms-playwright",
+  "minNode": "22.19.0"
+}

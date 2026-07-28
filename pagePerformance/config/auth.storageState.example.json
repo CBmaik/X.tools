@@ -1,0 +1,5 @@
+{
+  "mode": "storageState",
+  "stateFile": ".auth/user.json",
+  "keepState": true
+}

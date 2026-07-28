@@ -57,6 +57,11 @@ class ChangeSyncDetector(QObject):
             'send_failures': 0,
             'start_time': time.time()
         }
+
+        # 设备文件索引缓存：{file_path: {mtime, points_by_key, dev_key}}
+        self._file_index: dict[str, dict] = {}
+        self._file_index_lock = threading.Lock()
+        self._file_index_loading: set[str] = set()
         
         global_logger.info("ChangeSyncDetector 初始化完成")
     
@@ -118,7 +123,11 @@ class ChangeSyncDetector(QObject):
                 self._last_send_time[dedup_key] = current_time
             
             # 2. 获取测点完整信息（包含sync配置）
-            point_info = self._get_point_info(file_path, key)
+            entry = self._get_file_index_entry(file_path)
+            if entry is None:
+                self._ensure_file_index_async(file_path)
+                return
+            point_info = entry.get("points_by_key", {}).get(key)
             if not point_info:
                 global_logger.debug(f"未找到测点信息，跳过变位检测: file={file_path}, key={key}")
                 return
@@ -129,7 +138,7 @@ class ChangeSyncDetector(QObject):
                 return
             
             # 4. 获取设备标识
-            dev_key = self._get_dev_key(file_path)
+            dev_key = entry.get("dev_key") or ""
             if not dev_key:
                 global_logger.warning(f"无法获取devKey，跳过变位同步: file={file_path}, key={key}")
                 return
@@ -325,31 +334,78 @@ class ChangeSyncDetector(QObject):
             global_logger.error(f"发布变位报文异常: {e}")
             return False
     
-    def _get_point_info(self, file_path, key):
-        """获取测点完整信息
-        
-        Args:
-            file_path: 文件路径
-            key: 测点key
-            
-        Returns:
-            dict: 测点信息字典，或None
-        """
+    def _file_mtime(self, file_path: str) -> float | None:
+        try:
+            return os.path.getmtime(file_path)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _build_file_index(file_path: str, mtime: float | None) -> dict | None:
         try:
             file_data = global_file_handler.read_file(file_path)
-            if not file_data:
-                return None
-            
-            points = file_data.get('points', [])
-            for point in points:
-                if point.get('key') == key:
-                    return point
-            
+        except Exception as exc:
+            global_logger.error(f"构建变位索引失败: file={file_path}, error={exc}")
             return None
-            
-        except Exception as e:
-            global_logger.error(f"读取测点信息失败: file={file_path}, key={key}, error={e}")
+        if not file_data:
             return None
+        points = file_data.get("points", []) or []
+        by_key = {
+            p.get("key"): p
+            for p in points
+            if isinstance(p, dict) and p.get("key")
+        }
+        return {
+            "mtime": mtime,
+            "points_by_key": by_key,
+            "dev_key": file_data.get("devKey", "") or "",
+        }
+
+    def _get_file_index_entry(self, file_path: str) -> dict | None:
+        mtime = self._file_mtime(file_path)
+        with self._file_index_lock:
+            entry = self._file_index.get(file_path)
+            if entry is not None and entry.get("mtime") == mtime:
+                return entry
+        return None
+
+    def _ensure_file_index_async(self, file_path: str) -> None:
+        with self._file_index_lock:
+            if file_path in self._file_index_loading:
+                return
+            self._file_index_loading.add(file_path)
+        mtime = self._file_mtime(file_path)
+
+        def _on_built(result) -> None:
+            with self._file_index_lock:
+                self._file_index_loading.discard(file_path)
+            if not result.get("success"):
+                return
+            entry = result.get("data")
+            if isinstance(entry, dict):
+                with self._file_index_lock:
+                    self._file_index[file_path] = entry
+
+        from utils.async_utils import run_async
+
+        run_async(self._build_file_index, file_path, mtime, callback=_on_built)
+
+    def invalidate_file_index(self, file_path: str | None = None) -> None:
+        with self._file_index_lock:
+            if file_path:
+                self._file_index.pop(file_path, None)
+                self._file_index_loading.discard(file_path)
+            else:
+                self._file_index.clear()
+                self._file_index_loading.clear()
+
+    def _get_point_info(self, file_path, key):
+        """获取测点完整信息（优先文件索引缓存）。"""
+        entry = self._get_file_index_entry(file_path)
+        if entry is None:
+            self._ensure_file_index_async(file_path)
+            return None
+        return entry.get("points_by_key", {}).get(key)
     
     def _has_change_strategy(self, point_info):
         """检查测点是否配置了change策略
@@ -376,22 +432,12 @@ class ChangeSyncDetector(QObject):
         return False
     
     def _get_dev_key(self, file_path):
-        """从文件中获取设备标识
-        
-        Args:
-            file_path: 文件路径
-            
-        Returns:
-            str: devKey或空字符串
-        """
-        try:
-            file_data = global_file_handler.read_file(file_path)
-            if file_data:
-                return file_data.get('devKey', '')
-            return ''
-        except Exception as e:
-            global_logger.error(f"读取devKey失败: file={file_path}, error={e}")
-            return ''
+        """从文件索引缓存获取设备标识。"""
+        entry = self._get_file_index_entry(file_path)
+        if entry is None:
+            self._ensure_file_index_async(file_path)
+            return ""
+        return entry.get("dev_key") or ""
     
     def _normalize_value(self, value):
         """标准化值（用于比对）
@@ -493,6 +539,8 @@ class ChangeSyncDetector(QObject):
                     del self._last_send_time[key]
             else:
                 self._last_send_time.clear()
+
+        self.invalidate_file_index(file_path)
         
         global_logger.debug(f"已清除变位同步缓存: {'全部' if file_path is None else file_path}")
     

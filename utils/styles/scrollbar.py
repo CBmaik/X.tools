@@ -7,7 +7,7 @@ from utils.design_tokens import color, primary_rgba
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
-    track = color("border-subtle", dark=True)
+    color("border-subtle", dark=True)
     handle = "rgba(255, 255, 255, 0.22)"
     handle_hover = "rgba(255, 255, 255, 0.38)"
     handle_pressed = primary_rgba(0.55, dark=True)

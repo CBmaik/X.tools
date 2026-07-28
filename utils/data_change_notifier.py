@@ -2,7 +2,7 @@ import time
 import threading
 import os
 from PyQt6.QtCore import QObject, pyqtSignal
-from utils.logger import global_logger, debug_log, throttled_debug_log
+from utils.logger import global_logger, throttled_debug_log
 
 
 class DataChangeNotifier(QObject):
@@ -21,10 +21,13 @@ class DataChangeNotifier(QObject):
     # 定义信号（跨线程安全，使用 QueuedConnection）
     data_changed = pyqtSignal(str, str, dict)  # file_path, key, changed_data
     batch_data_changed = pyqtSignal(str, list)  # file_path, keys[]
-    publish_batch_changed = pyqtSignal(str, dict)  # file_path, {key: {publish_val, ts}}
+    # file_path, {key: {publish_val, ts}}, data_type ('point'|'event'|'service')
+    publish_batch_changed = pyqtSignal(str, dict, str)
 
     # ✅ 新增：文件统计数变更信号（用于卡片标签实时同步）
     file_stats_changed = pyqtSignal(str, str, int, int, int)  # file_path, data_type, delta_points, delta_events, delta_services
+    # 绝对统计（opt=8 A2 灌模型后回填卡片标签，避免 delta 累加）
+    file_stats_absolute = pyqtSignal(str, int, int, int)  # file_path, points, events, services
 
     def __new__(cls):
         """单例模式"""
@@ -65,6 +68,7 @@ class DataChangeNotifier(QObject):
 
         self._last_publish_batch = {}
         self._last_publish_file_path = None
+        self._last_publish_data_type = "point"
 
         # 统计信息
         self._stats = {
@@ -199,11 +203,15 @@ class DataChangeNotifier(QObject):
             self._stats['error_count'] += 1
             global_logger.warning(f"批量变更通知失败（不影响业务）: {e}")
 
-    def notify_publish_batch(self, file_path, batch_data, *, emit_ui=True):
+    def notify_publish_batch(self, file_path, batch_data, *, emit_ui=True, data_type="point"):
         """发布列专用批量通知：payload 仅含 keys + publish_val/ts（不含完整 MQTT JSON）。"""
         try:
             if not batch_data or not isinstance(batch_data, dict):
                 return
+
+            from utils.publish_scope import normalize_publish_data_type
+
+            dtype = normalize_publish_data_type(data_type)
 
             valid_batch = {}
             for key, data in batch_data.items():
@@ -228,31 +236,45 @@ class DataChangeNotifier(QObject):
             with self._batch_data_lock:
                 self._last_publish_batch = payload.copy()
                 self._last_publish_file_path = file_path
+                self._last_publish_data_type = dtype
 
             if emit_ui:
-                self.publish_batch_changed.emit(file_path, payload)
+                self.publish_batch_changed.emit(file_path, payload, dtype)
 
             if batch_size > 10:
                 throttled_debug_log(
                     f"[性能监控] [PUBLISH_BATCH] 文件={os.path.basename(file_path)}, "
-                    f"批量大小={batch_size}个测点, 状态=成功"
+                    f"类型={dtype}, 批量大小={batch_size}, 状态=成功"
                 )
         except Exception as e:
             self._stats['error_count'] += 1
             global_logger.warning(f"发布批量通知失败（不影响业务）: {e}")
 
-    def notify_publish_store_batch(self, file_path, batch_data):
+    def notify_publish_store_batch(self, file_path, batch_data, *, data_type="point"):
         """仅更新发布 batch 内存缓存，不发射 UI 信号。"""
-        self.notify_publish_batch(file_path, batch_data, emit_ui=False)
+        self.notify_publish_batch(
+            file_path, batch_data, emit_ui=False, data_type=data_type
+        )
 
-    def get_last_publish_batch(self, file_path=None):
+    def get_last_publish_batch(self, file_path=None, *, data_type=None):
         with self._batch_data_lock:
             if not self._last_publish_batch:
                 return {}
             if file_path and self._last_publish_file_path:
                 if file_path != self._last_publish_file_path:
                     return {}
+            if data_type is not None:
+                from utils.publish_scope import normalize_publish_data_type
+
+                if normalize_publish_data_type(data_type) != normalize_publish_data_type(
+                    self._last_publish_data_type
+                ):
+                    return {}
             return self._last_publish_batch.copy()
+
+    def get_last_publish_data_type(self) -> str:
+        with self._batch_data_lock:
+            return str(self._last_publish_data_type or "point")
 
     def notify_batch_data_changed(self, file_path, batch_data):
         """✅ 新增：高性能批量数据变更通知（v2.0核心优化）
@@ -382,6 +404,29 @@ class DataChangeNotifier(QObject):
         except Exception as e:
             global_logger.warning(f"文件统计变更通知失败: {e}")
 
+    def notify_file_stats_absolute(self, file_path, points_count=0, events_count=0, services_count=0):
+        """通知文件统计绝对数量（用于 opt=8 A2 后回填卡片标签）。
+
+        可在工作线程调用；槽侧应使用 QueuedConnection。
+        """
+        try:
+            if not file_path:
+                return
+            points_count = max(0, int(points_count or 0))
+            events_count = max(0, int(events_count or 0))
+            services_count = max(0, int(services_count or 0))
+            if not any([points_count, events_count, services_count]):
+                return
+            self.file_stats_absolute.emit(
+                file_path, points_count, events_count, services_count
+            )
+            throttled_debug_log(
+                f"[卡片标签绝对同步] 文件={os.path.basename(file_path)}, "
+                f"counts=({points_count},{events_count},{services_count})"
+            )
+        except Exception as e:
+            global_logger.warning(f"文件绝对统计通知失败: {e}")
+
     def _cleanup_expired_dedup_records(self, current_time):
         """清理过期的去重记录（防止内存泄漏）
 
@@ -457,6 +502,11 @@ class DataChangeNotifier(QObject):
                 pass
 
             try:
+                self.file_stats_absolute.disconnect()
+            except TypeError:
+                pass
+
+            try:
                 self.publish_batch_changed.disconnect()
             except TypeError:
                 pass
@@ -464,6 +514,7 @@ class DataChangeNotifier(QObject):
             with self._batch_data_lock:
                 self._last_publish_batch.clear()
                 self._last_publish_file_path = None
+                self._last_publish_data_type = "point"
 
             global_logger.debug("DataChangeNotifier 资源清理完成")
         except Exception as e:

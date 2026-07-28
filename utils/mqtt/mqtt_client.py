@@ -1,4 +1,4 @@
-from PyQt6.QtCore import pyqtSignal, pyqtSlot, QTimer, QCoreApplication, QThread, Qt
+from PyQt6.QtCore import pyqtSignal, QCoreApplication, QThread, Qt
 from .mqtt_enums import MqttConnectionStatus
 from .mqtt_publish_manager import MqttPublishManager
 from .mqtt_subscription_manager import MqttSubscriptionManager
@@ -58,6 +58,7 @@ class MqttClient(MqttCoreAbstract):
         
         # 连接文件列表更新信号
         self.message_handler.receive_handler.file_list_updated.connect(self.file_list_updated)
+        self.message_handler.receive_handler.devices_created.connect(self.devices_created)
         self.message_handler.receive_handler.opt3_device_card_highlight.connect(
             self.opt3_device_card_highlight
         )
@@ -70,6 +71,12 @@ class MqttClient(MqttCoreAbstract):
         # 从配置中获取发布主题
         publish_topic = config.get('topic', f'test/{client_id.lower()}') if config else f'test/{client_id.lower()}'
         self.change_sync_detector.set_mqtt_client(self, client_id, publish_topic)
+
+        # 初始化事件报文上报管理器：使用全局单例，按 tab_title 解析对应 mqtt_client，
+        # 从而支持多页签多设备（db_store_mixin 与本处共用同一缓存）。
+        from .event_report_manager import global_event_report_manager
+        self.event_report_manager = global_event_report_manager
+        self.event_report_manager.set_mqtt_client(self, client_id, publish_topic)
         
         # 连接数据变更通知信号到变位检测器
         try:
@@ -125,6 +132,14 @@ class MqttClient(MqttCoreAbstract):
                 self.change_sync_detector.cleanup()
             except Exception as e:
                 logger.warning(f"清理变位同步检测器失败: {e}")
+
+        # 事件报文上报管理器为全局单例，多页签共享缓存；
+        # 此处仅解除本页签的回退绑定，不清空全局缓存（避免误清其他页签）。
+        if getattr(self, "event_report_manager", None) is not None:
+            try:
+                self.event_report_manager.set_mqtt_client(None, None, None)
+            except Exception:
+                pass
         
         # 调用连接管理器的disconnect方法
         self.connection_manager.disconnect()
@@ -171,6 +186,15 @@ class MqttClient(MqttCoreAbstract):
             if self._publish_mgr():
                 self._publish_mgr().set_client(client)
                 self._publish_mgr().set_config(self.config)
+            publish_queue = getattr(self.connection_manager, "publish_queue", None)
+            if publish_queue and client:
+                try:
+                    publish_queue.set_client(client)
+                except Exception as e:
+                    logger.warning(
+                        f"连接成功后恢复 publish 队列绑定失败: {e}，"
+                        f"客户端ID: {client_id}"
+                    )
             
             # 延迟初始化：连接成功后稍等片刻再进行订阅和发布，避免连接不稳定导致的断开
             def deferred_initialization():
@@ -209,39 +233,48 @@ class MqttClient(MqttCoreAbstract):
                         # 更新发布管理器的发布模式
                         self._publish_mgr().set_publish_mode(publish_mode)
                         
-                        # 只有在自动模式下才自动开始发布
-                        if publish_mode == "自动":
-                            # 使用QTimer.singleShot确保在主线程中启动发布
-                            def auto_start_publishing():
-                                try:
-                                    mgr = self._publish_mgr()
-                                    if not mgr:
-                                        return
-                                    # 连接状态守卫：避免断连后定时器仍触发发布导致重连振荡
-                                    if not self.is_connected():
-                                        logger.debug(f"自动发布跳过：客户端已断连，客户端ID: {client_id}")
-                                        return
-                                    # 检查是否已经在发布中
-                                    if not mgr.is_publishing:
-                                        # 获取发布配置
-                                        publish_interval = int(publish_control.get('interval', '60')) * 1000
-                                        on_minute = publish_control.get('whole_minute', True)
-                                        
-                                        # 开始发布（发布将持续进行直到手动停止或连接断开）
-                                        self.start_publishing(
-                                            publish_mode="自动",
-                                            publish_interval=publish_interval,
-                                            current_file=None,
-                                            on_minute=on_minute,
-                                            publish_config=publish_control
+                        from PyQt6.QtCore import QTimer
+
+                        def handle_publish_on_connect():
+                            try:
+                                mgr = self._publish_mgr()
+                                if not mgr:
+                                    return
+                                if not self.is_connected():
+                                    logger.debug(
+                                        f"连接后发布处理跳过：客户端已断连，"
+                                        f"客户端ID: {client_id}"
+                                    )
+                                    return
+                                if mgr.is_publishing:
+                                    if mgr.resume_after_reconnect():
+                                        logger.info(
+                                            f"连接成功，恢复发布，客户端ID: {client_id}"
                                         )
-                                        logger.info(f"自动模式下连接成功，开始发布，客户端ID: {client_id}")
-                                except Exception as e:
-                                    logger.error(f"自动启动发布失败: {e}，客户端ID: {client_id}", exc_info=True)
-                            
-                            from PyQt6.QtCore import QTimer
-                            # 连接稳定后再启动自动发布，避免 Broker 速率限制导致 rc=7
-                            QTimer.singleShot(5000, auto_start_publishing)
+                                elif publish_mode == "自动":
+                                    publish_interval = int(
+                                        publish_control.get('interval', '60')
+                                    ) * 1000
+                                    on_minute = publish_control.get('whole_minute', True)
+                                    self.start_publishing(
+                                        publish_mode="自动",
+                                        publish_interval=publish_interval,
+                                        current_file=None,
+                                        on_minute=on_minute,
+                                        publish_config=publish_control,
+                                    )
+                                    logger.info(
+                                        f"自动模式下连接成功，开始发布，"
+                                        f"客户端ID: {client_id}"
+                                    )
+                            except Exception as e:
+                                logger.error(
+                                    f"连接后发布处理失败: {e}，客户端ID: {client_id}",
+                                    exc_info=True,
+                                )
+
+                        # 连接稳定后再启动/恢复发布，避免 Broker 速率限制导致 rc=7
+                        QTimer.singleShot(5000, handle_publish_on_connect)
                     
                     # 启动心跳
                     def start_heartbeat():
@@ -428,6 +461,10 @@ class MqttClient(MqttCoreAbstract):
                 tab_for_cache = resolve_tab_title_from_device_path(file_path) or tab_key
                 FileReader.invalidate_cache(file_path, tab_title=tab_for_cache)
                 DeviceFileIndex.invalidate_tab(tab_key, file_path)
+                if self.change_sync_detector:
+                    self.change_sync_detector.invalidate_file_index(file_path)
+                if self.event_report_manager:
+                    self.event_report_manager.invalidate(file_path)
             else:
                 FileReader.invalidate_cache()
                 DeviceFileIndex.invalidate_tab(tab_key)
@@ -437,8 +474,42 @@ class MqttClient(MqttCoreAbstract):
             if topology_changed or file_path:
                 if self._publish_mgr():
                     self._publish_mgr().schedule_auto_topology_refresh()
+            if file_path:
+                self._refresh_device_detail_panel(file_path)
         except Exception as e:
             logger.debug(f"_apply_device_source_changed_on_main_thread 失败: {e}")
+
+    def _refresh_device_detail_panel(self, file_path) -> None:
+        """设备文件变更后刷新右侧测点/事件/服务详情子 Tab 缓存。"""
+        if not file_path:
+            return
+        try:
+            from PyQt6.QtWidgets import QApplication
+            from utils.pages.points_page_creator import PointsPageCreator
+            from utils.tab_device_paths import resolve_file_name_from_path
+            from utils.tab_helper import get_active_tab_page, is_active_tab_title
+
+            file_name = resolve_file_name_from_path(file_path)
+            if not file_name:
+                return
+            app = QApplication.instance()
+            if app is None:
+                return
+            for widget in app.topLevelWidgets():
+                tab_manager = getattr(widget, "mqtt_tab_manager", None)
+                if tab_manager is None:
+                    continue
+                if not is_active_tab_title(tab_manager, self.tab_title):
+                    continue
+                page_data = get_active_tab_page(tab_manager)
+                if not page_data:
+                    continue
+                other_page = page_data.get("other_page")
+                if other_page is not None:
+                    PointsPageCreator.on_device_file_data_changed(other_page, file_name)
+                break
+        except Exception as e:
+            logger.debug(f"刷新设备详情面板失败: {e}")
     
     # 发布相关方法，委托给发布管理器
     
@@ -717,6 +788,7 @@ class MqttClient(MqttCoreAbstract):
                 "status_changed",
                 "publishing_status_changed",
                 "file_list_updated",
+                "devices_created",
                 "opt3_device_card_highlight",
                 "publish_config_changed",
             ):

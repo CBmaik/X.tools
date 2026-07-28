@@ -252,93 +252,104 @@ def update_file_with_events(events, device_key, client_id):
         if ext == '.db':
             # 读取文件内容（使用统一的read_file方法）
             file_data = global_file_handler.read_file(file_path)
-            existing_identifiers = set()
-            if file_data:
-                for event in file_data.get('events', []):
-                    if 'code' in event:
-                        existing_identifiers.add(event['code'])
-            
-            # 添加新事件（去重）
-            new_events = []
+
+            # 保留现有事件（按 identifier/code 建索引，支持 upsert）
+            new_events = list(file_data.get("events", []))
+            index_by_id = {}
+            for i, ev in enumerate(new_events):
+                if not isinstance(ev, dict):
+                    continue
+                eid = str(ev.get("identifier") or ev.get("code") or "").strip()
+                if eid:
+                    index_by_id[eid] = i
+            existing_identifiers = set(index_by_id.keys())
+
             added_count = 0
+            updated_count = 0
             current_ts = int(time.time() * 1000)
-            
-            # 保留现有事件
-            new_events.extend(file_data.get('events', []))
-            
+
+            from utils.event_import_mapper import cloud_row_to_event, event_record_is_incomplete
+
             for event in events:
-                event_identifier = event.get('identifier', '')
-                if event_identifier and event_identifier not in existing_identifiers:
-                    # 创建新事件对象
-                    # 处理outParams，支持多个值的换行存储
+                mapped = cloud_row_to_event(event, current_ts)
+                if mapped:
+                    event_identifier = mapped["identifier"]
+                    new_event = mapped
+                else:
+                    event_identifier = str(event.get("identifier", "") or "").strip()
+                    if not event_identifier:
+                        continue
+                    # 兼容 filePath/chintm 旧字段
                     out_params = []
-                    output_params_val = event.get('outputParams', '')
-                    
-                    # 检查outputParams是否是列表
+                    output_params_val = event.get("outputParams", "")
                     if isinstance(output_params_val, list):
-                        # 遍历列表，提取每个pointKey的值
                         for item in output_params_val:
-                            if isinstance(item, dict) and 'pointKey' in item:
-                                point_key_val = item['pointKey']
+                            if isinstance(item, dict) and "pointKey" in item:
+                                point_key_val = item["pointKey"]
                                 out_params.append({
-                                    "key": point_key_val,  # 使用pointKey作为key
-                                    "val": point_key_val,  # 使用pointKey作为val
-                                    "ts": current_ts
+                                    "key": point_key_val,
+                                    "val": point_key_val,
+                                    "ts": current_ts,
                                 })
-                    # 如果outputParams是字符串，检查是否包含换行符
                     elif isinstance(output_params_val, str):
-                        # 分割字符串为多个值
-                        values = [v.strip() for v in output_params_val.split('\n') if v.strip()]
+                        values = [v.strip() for v in output_params_val.split("\n") if v.strip()]
                         for val in values:
                             out_params.append({
-                                "key": event.get('pointIdentifier', event.get('pointKey', '')),
+                                "key": event.get("pointIdentifier", event.get("pointKey", "")),
                                 "val": val,
-                                "ts": current_ts
+                                "ts": current_ts,
                             })
                     else:
-                        # 否则，使用单个值
                         out_params.append({
-                            "key": event.get('pointIdentifier', event.get('pointKey', '')),
+                            "key": event.get("pointIdentifier", event.get("pointKey", "")),
                             "val": output_params_val,
-                            "ts": current_ts
+                            "ts": current_ts,
                         })
-                    
-                    # 处理expression，支持conditions是列表或字典的情况
-                    expression = event.get('expression', '')
-                    conditions = event.get('conditions', {})
+                    expression = event.get("expression", "")
+                    conditions = event.get("conditions", {})
                     if isinstance(conditions, list):
-                        # 如果conditions是列表，尝试从第一个元素获取expression
                         if conditions and isinstance(conditions[0], dict):
-                            expression = conditions[0].get('expression', expression)
+                            expression = conditions[0].get("expression", expression)
                     elif isinstance(conditions, dict):
-                        # 如果conditions是字典，直接获取expression
-                        expression = conditions.get('expression', expression)
-                    
+                        expression = conditions.get("expression", expression)
                     new_event = {
-                        "_name": event.get('name', event_identifier),  # 使用name或identifier作为名称
-                        "type": event.get('eventType', event.get('type', '')),  # 优先使用eventType，否则使用type
-                        "eventType": event.get('eventType', event.get('type', '')),  # 优先使用eventType，否则使用type
-                        "code": event_identifier,  # 使用identifier作为code
-                        "identifier": event_identifier,  # 使用identifier作为identifier
-                        "ts": current_ts,  # 当前时间戳
+                        "_name": event.get("name", event_identifier),
+                        "type": event.get("eventType", event.get("type", "")),
+                        "eventType": event.get("eventType", event.get("type", "")),
+                        "code": event_identifier,
+                        "identifier": event_identifier,
+                        "ts": current_ts,
                         "outParams": out_params,
-                        "expression": expression
+                        "expression": expression,
                     }
-                    
-                    # 添加到数组
-                    new_events.append(new_event)
-                    existing_identifiers.add(event_identifier)
-                    added_count += 1
-                    global_logger.info(f"添加新事件: {event_identifier}，设备: {device_key}，客户端ID: {client_id}")
-                elif event_identifier in existing_identifiers:
-                    global_logger.info(f"事件 {event_identifier} 已存在，跳过添加，设备: {device_key}，客户端ID: {client_id}")
-            
-            if added_count > 0:
+
+                if event_identifier in index_by_id:
+                    old = new_events[index_by_id[event_identifier]]
+                    if old != new_event or event_record_is_incomplete(old):
+                        new_events[index_by_id[event_identifier]] = new_event
+                        updated_count += 1
+                        global_logger.info(
+                            f"更新事件: {event_identifier}，设备: {device_key}，客户端ID: {client_id}"
+                        )
+                    continue
+
+                new_events.append(new_event)
+                index_by_id[event_identifier] = len(new_events) - 1
+                existing_identifiers.add(event_identifier)
+                added_count += 1
+                global_logger.info(
+                    f"添加新事件: {event_identifier}，设备: {device_key}，客户端ID: {client_id}"
+                )
+
+            if added_count > 0 or updated_count > 0:
                 success = global_file_handler.update_db_file(
                     file_path, new_events, "events"
                 )
                 if success:
-                    global_logger.info(f"成功更新文件，添加了 {added_count} 个新事件，文件: {file_path}，客户端ID: {client_id}")
+                    global_logger.info(
+                        f"成功更新文件，新增 {added_count} 个、更新 {updated_count} 个事件，"
+                        f"文件: {file_path}，客户端ID: {client_id}"
+                    )
                 else:
                     global_logger.error(f"更新文件失败: {file_path}，客户端ID: {client_id}")
             else:

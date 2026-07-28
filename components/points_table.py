@@ -95,6 +95,12 @@ class PointsTable(PointsTableCore):
         """清理所有资源"""
         super().cleanup()
         self.utils.cleanup()
+        container = getattr(self, '_action_column_container', None)
+        if container is not None:
+            try:
+                container.cleanup()
+            except Exception:
+                pass
 
     def _add_header_checkbox(self):
         """添加表头复选框"""
@@ -140,5 +146,15 @@ class PointsTable(PointsTableCore):
     def _create_hyperlink_item(self, text):
         """创建超链接表格项"""
         return self.utils._create_hyperlink_item(text)
+
+    def get_action_column_container(self):
+        """返回包含主表+操作列表格的容器 Widget（懒加载）。
+
+        调用方应使用返回的容器替代直接使用 PointsTable 作为布局 Widget。
+        """
+        if not hasattr(self, '_action_column_container') or self._action_column_container is None:
+            from components.table.fixed_action_column_container import FixedActionColumnContainer
+            self._action_column_container = FixedActionColumnContainer(self)
+        return self._action_column_container
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from utils.path_manager import global_path_manager
 from utils.styles import load_category_styles
-from utils.styles.glass_patches import apply_glass_for_category
 from utils.styles.light_patches import apply_light_patches
 from utils.theme_palette import STYLE_CATEGORIES, transform_style_dict
 
@@ -30,8 +29,6 @@ class StyleManager:
         self._dark_palettes[category] = dark
         light = transform_style_dict(dark)
         self._light_palettes[category] = light
-        apply_glass_for_category(dark, category, dark=True)
-        apply_glass_for_category(light, category, dark=False)
         self._sync_category_attr(category)
 
     def _ensure_all_categories(self) -> None:
@@ -52,6 +49,22 @@ class StyleManager:
     def is_dark_mode(self) -> bool:
         return self._is_dark_mode
 
+    def preload_light_palettes(self) -> None:
+        """空闲时预计算浅色样式，避免首次切换卡顿。
+
+        在启动后延迟调用（QTimer.singleShot），使 set_dark_mode(False)
+        时无需再做 transform_style_to_light + apply_light_patches 的重计算。
+        """
+        if self._light_patches_applied:
+            return
+        try:
+            self._ensure_all_categories()
+            apply_light_patches(self._light_palettes, self._down_arrow_path)
+            self._light_patches_applied = True
+        except Exception:
+            from utils.logger import global_logger
+            global_logger.exception("预计算浅色样式失败")
+
     def invalidate_light_patches(self) -> None:
         """重置浅色 patch 标记，下次切到浅色时会重新应用 patch。
 
@@ -64,9 +77,6 @@ class StyleManager:
                 if category in self._dark_palettes:
                     self._light_palettes[category] = transform_style_dict(
                         self._dark_palettes[category]
-                    )
-                    apply_glass_for_category(
-                        self._light_palettes[category], category, dark=False
                     )
 
     def set_dark_mode(self, is_dark: bool) -> None:

@@ -31,6 +31,7 @@ class MqttPublishQueue:
             queue.Queue(maxsize=max_depth) if max_depth > 0 else queue.Queue()
         )
         self._client = None
+        self._client_detached = False
         self._client_lock = threading.Lock()
         self._closed = False
         self._pending = 0
@@ -50,6 +51,8 @@ class MqttPublishQueue:
         self._orphan_hooks_cleared = 0
         self._last_publish_info = {}
         self._stats_lock = threading.Lock()
+        self._last_window_mps = 0.0
+        self._created_at = time.monotonic()
         # 发布速率控制
         self._last_publish_time = 0
         self._min_interval_ms = 20  # 最小发布间隔（毫秒）
@@ -173,6 +176,7 @@ class MqttPublishQueue:
     def set_client(self, client) -> None:
         with self._client_lock:
             self._client = client
+            self._client_detached = client is None
             if client is not None:
                 client._x_publish_queue = self
                 client._x_last_publish_info = {}
@@ -434,9 +438,17 @@ class MqttPublishQueue:
             wire_latency_count = self._wire_latency_count
             wire_latency_total = self._wire_latency_total_ms
             orphan_hooks_cleared = self._orphan_hooks_cleared
+            last_window_mps = self._last_window_mps
+            created_at = self._created_at
         wire_hooks_pending = self.wire_hooks_pending()
         elapsed = max(time.monotonic() - window_start, 0.001)
-        wire_msgs_per_sec = window_count / elapsed if window_count else 0.0
+        if window_count:
+            wire_msgs_per_sec = window_count / elapsed
+        else:
+            # 窗口刚在 100 条边界复位时，回退到上一完整窗口速率
+            wire_msgs_per_sec = last_window_mps
+        lifetime_elapsed = max(time.monotonic() - created_at, 0.001)
+        wire_lifetime_mps = wire_success / lifetime_elapsed if wire_success else 0.0
         avg_wire_latency_ms = (
             round(wire_latency_total / wire_latency_count, 2)
             if wire_latency_count
@@ -463,6 +475,7 @@ class MqttPublishQueue:
             "publish_errors": publish_errors,
             "wire_success_count": wire_success,
             "wire_msgs_per_sec": round(wire_msgs_per_sec, 2),
+            "wire_lifetime_mps": round(wire_lifetime_mps, 2),
             "avg_wire_latency_ms": avg_wire_latency_ms,
             "wire_hooks_pending": wire_hooks_pending,
             "orphan_hooks_cleared": orphan_hooks_cleared,
@@ -557,6 +570,11 @@ class MqttPublishQueue:
                     client = self._client
                 if client is None or not client.is_connected():
                     rc = 1
+                    if client is None and getattr(self, "_client_detached", False):
+                        logger.warning(
+                            f"MQTT publish queue detached，wire 发布跳过: "
+                            f"topic={topic}, client_id={self._client_id}"
+                        )
                 else:
                     # 应用速率限制
                     self._apply_rate_limit()
@@ -583,6 +601,12 @@ class MqttPublishQueue:
                         self._wire_latency_total_ms += wire_elapsed_ms
                         self._wire_latency_count += 1
                         if self._wire_window_count >= 100:
+                            window_elapsed = max(
+                                time.monotonic() - self._wire_window_start, 0.001
+                            )
+                            self._last_window_mps = (
+                                self._wire_window_count / window_elapsed
+                            )
                             self._wire_window_start = time.monotonic()
                             self._wire_window_count = 0
                 self._record_last_publish(topic, payload, qos, rc, queued=done is None)

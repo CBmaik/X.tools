@@ -1,6 +1,5 @@
 """Tab 级发布上下文：长生命周期复用 processor / publish_handler。"""
 
-import os
 
 from utils.mqtt.mqtt_message_processor import MqttMessageProcessor
 from utils.mqtt.mqtt_publish_handler import MqttPublishHandler

@@ -1,5 +1,5 @@
 from PyQt6.QtWidgets import QComboBox, QTableWidgetItem, QLineEdit
-from PyQt6.QtGui import QColor, QResizeEvent
+from PyQt6.QtGui import QResizeEvent
 from PyQt6.QtCore import Qt
 from components.value_edit_widget import ValueEditWidget
 from components.common.data_formatter import DataFormatter
@@ -16,7 +16,6 @@ from components.common.service_point_candidates import (
     keys_for_service_output_params,
 )
 from components.service_points_multi_selector import ServicePointsMultiSelector
-from utils.path_manager import global_path_manager
 
 # 测点 Tab：配置值 / 发布值列（与 points_table_core._set_column_widths 一致）
 _POINT_VALUE_COL = 4
@@ -51,8 +50,8 @@ class EditModeManager:
             self.table, 'is_service_data', False
         )
 
-    def _span_value_edit_cell(self, row: int, column_span: int = 2) -> None:
-        if not self._should_span_point_value_edit() or column_span < 2:
+    def _span_value_edit_cell(self, row: int, column_span: int = 1) -> None:
+        if not self._should_span_point_value_edit() or column_span < 1:
             return
         val_col, _ = self._point_value_publish_cols()
         self.table.setSpan(row, val_col, 1, column_span)
@@ -197,10 +196,9 @@ class EditModeManager:
             event_type_combo.addItems(list(self.data_formatter.event_type_mapping.keys()))
             # 设置当前选中项
             event_type_combo.setCurrentText(current_type_display)
-            # 获取图标路径
-            down_arrow_path = global_path_manager.get_icon_path("down_arrow.svg")
-            # 确保路径使用正斜杠
-            down_arrow_path = down_arrow_path.replace('\\', '/')
+            from utils.surface_styles import combo_down_arrow_path
+
+            down_arrow_path = combo_down_arrow_path()
             # 设置样式（使用常量模板）
             event_type_combo.setStyleSheet(get_edit_combobox_style(down_arrow_path))
             event_type_combo.setFixedHeight(EDIT_CELL_WIDGET_HEIGHT_PX)
@@ -260,40 +258,41 @@ class EditModeManager:
             self._enter_service_edit_mode(row, point_data, points_list)
             return
 
-        # 为测点名称列创建输入框
+        # 优先从 point_data 灌入（Model/View 下 item 可能因空 override 读到空串）
         name_item = self.table.item(row, 2)
-        if name_item:
-            current_name = name_item.text()
-            empty_item = QTableWidgetItem('')
-            empty_item.setFlags(empty_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(row, 2, empty_item)
-            name_edit = QLineEdit(self.table)
-            name_edit.setText(current_name)
-            name_edit.setStyleSheet(get_edit_lineedit_style())
-            name_edit.setFixedHeight(EDIT_CELL_WIDGET_HEIGHT_PX)
-            self.table.setCellWidget(row, 2, name_edit)
+        item_name = name_item.text() if name_item else ''
+        current_name = str(
+            (point_data.get('_name') if isinstance(point_data, dict) else None) or item_name or ''
+        )
+        empty_item = QTableWidgetItem('')
+        empty_item.setFlags(empty_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.table.setItem(row, 2, empty_item)
+        name_edit = QLineEdit(self.table)
+        name_edit.setText(current_name)
+        name_edit.setStyleSheet(get_edit_lineedit_style())
+        name_edit.setFixedHeight(EDIT_CELL_WIDGET_HEIGHT_PX)
+        self.table.setCellWidget(row, 2, name_edit)
 
         key_item = self.table.item(row, 3)
-        if key_item:
-            current_key_display = key_item.text()
-            empty_item = QTableWidgetItem('')
-            empty_item.setFlags(empty_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(row, 3, empty_item)
+        item_key = key_item.text() if key_item else ''
+        current_key_display = str(
+            (
+                (point_data.get('key') or point_data.get('identifier'))
+                if isinstance(point_data, dict)
+                else None
+            )
+            or item_key
+            or ''
+        )
+        empty_item = QTableWidgetItem('')
+        empty_item.setFlags(empty_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.table.setItem(row, 3, empty_item)
 
-            if is_service_data:
-                key_sel = ServicePointsMultiSelector(
-                    self.table,
-                    chevron_tooltip="选择入参测点（可多选）",
-                )
-                key_sel.set_options(keys_for_service_input_params(points_list))
-                key_sel.set_value(point_data.get('key', '') if isinstance(point_data, dict) else '')
-                self.table.setCellWidget(row, 3, key_sel)
-            else:
-                key_edit = QLineEdit(self.table)
-                key_edit.setText(current_key_display)
-                key_edit.setStyleSheet(get_edit_lineedit_style())
-                key_edit.setFixedHeight(EDIT_CELL_WIDGET_HEIGHT_PX)
-                self.table.setCellWidget(row, 3, key_edit)
+        key_edit = QLineEdit(self.table)
+        key_edit.setText(current_key_display)
+        key_edit.setStyleSheet(get_edit_lineedit_style())
+        key_edit.setFixedHeight(EDIT_CELL_WIDGET_HEIGHT_PX)
+        self.table.setCellWidget(row, 3, key_edit)
 
         # 清空值列的原始QTableWidgetItem，避免底层数值显示
         empty_val_item = QTableWidgetItem('')
@@ -367,9 +366,15 @@ class EditModeManager:
         key_sel.set_value(service_data.get('key', '') if isinstance(service_data, dict) else '')
         self.table.setCellWidget(row, 4, key_sel)
 
+        # 入参值 / 入参时间 / 出参值 / 出参时间：编辑态清空展示（前端占位列，不参与编辑）
+        for col in (5, 6, 8, 9):
+            empty_item = QTableWidgetItem('')
+            empty_item.setFlags(empty_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(row, col, empty_item)
+
         empty_val_item = QTableWidgetItem('')
         empty_val_item.setFlags(empty_val_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-        self.table.setItem(row, 5, empty_val_item)
+        self.table.setItem(row, 7, empty_val_item)
         val_sel = ServicePointsMultiSelector(
             self.table,
             chevron_tooltip="选择出参测点（可多选）",
@@ -377,9 +382,9 @@ class EditModeManager:
         val_sel.set_options(keys_for_service_output_params(points_list))
         current_value = service_data.get('val', '') if isinstance(service_data, dict) else ''
         val_sel.set_value(current_value if isinstance(current_value, str) else str(current_value))
-        self.table.setCellWidget(row, 5, val_sel)
+        self.table.setCellWidget(row, 7, val_sel)
 
-        for col in (6, 7):
+        for col in (10, 11):
             empty_item = QTableWidgetItem('')
             empty_item.setFlags(empty_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(row, col, empty_item)
@@ -496,9 +501,9 @@ class EditModeManager:
             service_input = self.table.cellWidget(row, 4)
             if service_input:
                 self.table.setCellWidget(row, 4, None)
-            service_output = self.table.cellWidget(row, 5)
+            service_output = self.table.cellWidget(row, 7)
             if service_output:
-                self.table.setCellWidget(row, 5, None)
+                self.table.setCellWidget(row, 7, None)
 
         value_widget = self.table.cellWidget(row, 4)
         if value_widget:
@@ -533,11 +538,11 @@ class EditModeManager:
                 key_item = self.table.item(row, 4)
                 if key_item:
                     key_item.setText(format_service_input_keys_for_table(key))
-                
+
                 # 值列（出参测点）
                 val = point_data.get('val', '')
                 display_text = format_service_input_keys_for_table(val)
-                val_item = self.table.item(row, 5)
+                val_item = self.table.item(row, 7)
                 if val_item:
                     val_item.setText(display_text)
             else:
@@ -592,12 +597,64 @@ class EditModeManager:
         if not key:
             return
 
-        latest_data = self.table.get_latest_point_data(key) or {}
-        publish_col_index = 7 if is_event_data else (6 if is_service_data else 5)
+        # 优先本表 PublishSnapshotStore（按 data_type 隔离的 UI 快照）
+        store = getattr(self.table, "publish_snapshot_store", None)
+        if store is not None:
+            snap = store.get(key)
+            if snap is not None:
+                self._apply_publish_restore(
+                    row,
+                    key,
+                    {"publish_val": snap.publish_val, "ts": snap.ts},
+                )
+                return
+
+        fetcher = getattr(self.table, "data_fetcher", None)
+        latest_data = {}
+        # 事件/服务：只走按 data_type 分区的 publish 读路径，禁止 QueryEngine 串测点值
+        if (is_event_data or is_service_data) and fetcher is not None:
+            if hasattr(fetcher, "fetch_publish_batch_direct"):
+                batch = fetcher.fetch_publish_batch_direct([key]) or {}
+                latest_data = batch.get(key) or {}
+            self._apply_publish_restore(row, key, latest_data)
+            return
+
+        if fetcher is not None and hasattr(fetcher, "get_cached_latest_point_data"):
+            cached = fetcher.get_cached_latest_point_data(key)
+            if cached is not None:
+                latest_data = cached
+            else:
+                if hasattr(fetcher, "schedule_async_backfill"):
+                    fetcher.schedule_async_backfill([key])
+                from PyQt6.QtCore import QTimer
+
+                QTimer.singleShot(
+                    50,
+                    lambda r=row, k=key: self._retry_restore_publish_data(r, k),
+                )
+                latest_data = {}
+        else:
+            latest_data = self.table.get_latest_point_data(key) or {}
+
+        self._apply_publish_restore(row, key, latest_data)
+
+    def _retry_restore_publish_data(self, row: int, key: str) -> None:
+        fetcher = getattr(self.table, "data_fetcher", None)
+        if fetcher is None or not hasattr(fetcher, "get_cached_latest_point_data"):
+            return
+        cached = fetcher.get_cached_latest_point_data(key)
+        if cached is None:
+            return
+        self._apply_publish_restore(row, key, cached)
+
+    def _apply_publish_restore(self, row: int, key: str, latest_data: dict) -> None:
+        is_event_data = getattr(self.table, 'is_event_data', False)
+        is_service_data = getattr(self.table, 'is_service_data', False)
+        publish_col_index = 7 if is_event_data else (10 if is_service_data else 5)
         _pv = latest_data.get('publish_val')
         latest_val = '' if _pv is None else str(_pv).strip()
 
-        time_col_index = 8 if is_event_data else (7 if is_service_data else 6)
+        time_col_index = 8 if is_event_data else (11 if is_service_data else 6)
         formatted_time = ''
         show_time = bool(latest_val)
         if show_time:

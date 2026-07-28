@@ -1,5 +1,4 @@
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QWidget, QVBoxLayout
 
 class OtherPageCreator:
     """其他页面创建器"""
@@ -7,7 +6,7 @@ class OtherPageCreator:
     @staticmethod
     def create_other_page(parent, title):
         """创建其他页面，作为空容器用于显示测点列表"""
-        from utils.theme_palette import page_surface_stylesheet, text_muted
+        from utils.theme_palette import page_surface_stylesheet
 
         other_page = QWidget(parent)
         other_page.setStyleSheet(page_surface_stylesheet(

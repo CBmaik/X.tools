@@ -1,9 +1,7 @@
 """Start/stop publishing and publish health monitoring."""
 
-import os
 import time
 
-from PyQt6.QtCore import QTimer
 
 from utils.logger import global_logger
 from utils.mqtt.mqtt_publish_timing import delay_ms_until_next_minute
@@ -131,6 +129,12 @@ class MqttPublishLifecycleMixin:
                             self._publish_message()
                         except Exception as e:
                             global_logger.error(f"重新安排发布失败: {e}")
+                elif self.publish_mode == "自动":
+                    global_logger.warning("自动模式发布停滞，尝试重连后恢复")
+                    try:
+                        self.resume_after_reconnect()
+                    except Exception as e:
+                        global_logger.error(f"自动模式重连后恢复发布失败: {e}")
                 elif self.publish_mode != "自动" and not manual_active:
                     global_logger.warning("手动模式无活跃周期定时器，尝试重新安排发布")
                     try:
@@ -173,6 +177,59 @@ class MqttPublishLifecycleMixin:
                 )
         except Exception as e:
             global_logger.error(f"Broker 断线发布协作失败: {e}", exc_info=True)
+
+    def _reattach_publish_queue(self) -> bool:
+        """重连后将 PublishQueue 重新绑定到当前 MQTT client。"""
+        client = getattr(self, "client", None)
+        if client is None:
+            return False
+        publish_queue = getattr(client, "_x_publish_queue", None)
+        if publish_queue is None:
+            conn = getattr(client, "connection_manager", None)
+            publish_queue = getattr(conn, "publish_queue", None) if conn else None
+        if publish_queue is None:
+            return False
+        try:
+            publish_queue.set_client(client)
+            return True
+        except Exception as e:
+            global_logger.warning(
+                f"重连后恢复 publish 队列绑定失败: {e}, tab={self.tab_title}"
+            )
+            return False
+
+    def record_wire_publish_success(self) -> None:
+        """wire 成功后更新发布时间戳，供健康监控使用。"""
+        self.last_publish_time = time.time()
+
+    def resume_after_reconnect(self) -> bool:
+        """Broker 异常断线重连后恢复发布链路（保持 is_publishing 不变）。"""
+        if not self.is_publishing:
+            return False
+        if not self._is_client_connected():
+            return False
+
+        self._reattach_publish_queue()
+
+        if self.publish_mode == "自动":
+            from utils.mqtt_engine.publish_scheduler import global_publish_scheduler
+
+            cache_ok = bool(getattr(self, "period_groups_cache", None))
+            scheduler_ok = global_publish_scheduler.has_active_owner(self.tab_title)
+            if not cache_ok or not scheduler_ok:
+                self._start_auto_publishing()
+        else:
+            manual_timer = getattr(self, "_manual_cycle_timer", None)
+            manual_active = (
+                manual_timer is not None and manual_timer.isActive()
+            )
+            if not manual_active:
+                self._publish_message()
+
+        global_logger.info(
+            f"重连后恢复发布，tab={self.tab_title}, mode={self.publish_mode}"
+        )
+        return True
 
     def stop_publishing(self):
         """

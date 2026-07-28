@@ -7,6 +7,10 @@ psutil
 pycryptodome
 orjson
 openai
+playwright
 
 # Packaging
 pyinstaller
+
+# ALM browser login: after pip install, run:
+#   playwright install chromium

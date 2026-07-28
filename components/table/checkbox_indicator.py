@@ -43,11 +43,9 @@ def _indicator_base_qss() -> str:
     if is_app_dark():
         border = "rgba(255, 255, 255, 0.20)"
         background = "rgba(255, 255, 255, 0.025)"
-        disabled_bg = "rgba(255, 255, 255, 0.015)"
     else:
         border = "rgba(0, 0, 0, 0.18)"
         background = "rgba(0, 0, 0, 0.04)"
-        disabled_bg = "rgba(0, 0, 0, 0.03)"
     return f"""
     width: {CHECKBOX_INDICATOR_SIZE}px;
     height: {CHECKBOX_INDICATOR_SIZE}px;

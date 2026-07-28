@@ -1,7 +1,7 @@
 from PyQt6.QtWidgets import (
     QWidget, QLabel, QFormLayout, QFrame,
     QCheckBox, QSpinBox, QDoubleSpinBox, QTextEdit, QVBoxLayout,
-    QHBoxLayout, QLineEdit, QSizePolicy,
+    QHBoxLayout, QSizePolicy,
 )
 from components.custom_combo_box import CustomComboBox
 from components.trimmed_line_edit import TrimmedLineEdit
@@ -192,6 +192,7 @@ class FormWidget(QWidget):
         placeholder: str = "",
         readonly: bool = False,
         use_mqtt_style: bool = False,
+        show_edit_button: bool = False,
         **kwargs,
     ) -> CopyableLineEdit:
         return _field_factory.create_copyable_line_edit(
@@ -199,6 +200,7 @@ class FormWidget(QWidget):
             placeholder=placeholder,
             readonly=readonly,
             use_mqtt_style=use_mqtt_style,
+            show_edit_button=show_edit_button,
             **kwargs,
         )
 
@@ -417,7 +419,16 @@ class FormWidget(QWidget):
         if field_type in ('line_edit', 'copyable_line_edit'):
             return widget.text()
         elif field_type == 'combo_box':
-            return widget.currentText()
+            text = widget.currentText() or ""
+            mappings = getattr(self, '_combo_mappings', {}).get(id(widget), {})
+            if text in mappings:
+                return mappings[text]
+            data = widget.currentData()
+            idx = widget.currentIndex()
+            # 仍显示选项标签时用 itemData；已改写为真实值或自定义输入则用当前文本
+            if data not in (None, "") and idx >= 0 and text == widget.itemText(idx):
+                return data
+            return text
         elif field_type == 'text_edit':
             return widget.toPlainText()
         elif field_type in ['spin_box', 'double_spin_box']:
@@ -538,13 +549,16 @@ class FormWidget(QWidget):
         return scroll_area
 
     def apply_theme(self) -> None:
-        """主题切换后刷新 MQTT / 网关表单控件样式。"""
+        """主题切换后刷新表单控件样式（MQTT / 网关 / 默认 form）。"""
         if getattr(self, "_gateway_mode", False):
             self._apply_gateway_theme()
             return
-        if not getattr(self, "_mqtt_mode", False):
+        if getattr(self, "_mqtt_mode", False):
+            self._apply_mqtt_theme()
             return
+        self._apply_default_form_theme()
 
+    def _apply_mqtt_theme(self) -> None:
         from PyQt6.QtWidgets import QComboBox, QFrame, QLabel, QLineEdit, QTextEdit, QWidget
 
         sm = global_style_manager
@@ -593,6 +607,35 @@ class FormWidget(QWidget):
             scroll_style = sm.get_style("mqtt_page", "scroll_area")
             if scroll_style:
                 self._scroll_area.setStyleSheet(scroll_style)
+
+    def _apply_default_form_theme(self) -> None:
+        """Refresh generic form/* fields (shared by perf and other non-MQTT forms)."""
+        from PyQt6.QtWidgets import QComboBox, QLineEdit, QTextEdit
+
+        sm = global_style_manager
+        label_style = sm.get_style("form", "label")
+        input_style = sm.get_style("form", "input")
+        combo_style = sm.get_style("form", "combo_box") or input_style
+
+        for label in getattr(self, "_field_labels", {}).values():
+            if label is not None:
+                label.setStyleSheet(label_style)
+
+        for name, widget in self.fields.items():
+            ftype = self.field_types.get(name)
+            if isinstance(widget, CopyableLineEdit):
+                widget.apply_theme()
+                continue
+            if ftype == "combo_box" or isinstance(widget, QComboBox):
+                widget.setStyleSheet(combo_style)
+            elif ftype in (
+                "line_edit",
+                "spin_box",
+                "double_spin_box",
+                "check_box",
+                "text_edit",
+            ) or isinstance(widget, (QLineEdit, QTextEdit)):
+                widget.setStyleSheet(input_style)
 
     def _apply_gateway_theme(self) -> None:
         from PyQt6.QtWidgets import QComboBox, QLineEdit

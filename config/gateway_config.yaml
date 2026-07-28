@@ -1,25 +1,25 @@
 connect_tab: manual
-device_key: 8707onofnqdslcv
+device_key: m95g7ksrssgpjgi
 display_content: '认证注册成功
 
   可点击右上角同步按钮，将以下连接参数写入当前 MQTT 页签配置。
 
-  deviceKey：8707onofnqdslcv
+  deviceKey：m95g7ksrssgpjgi
 
-  host：test-mqtt.chintx.com
+  host：mqtt.chintx.com
 
   port：1883
 
-  clientId：8707onofnqdslcv
+  clientId：m95g7ksrssgpjgi
 
-  username：8707onofnqdslcv
+  username：m95g7ksrssgpjgi
 
-  password：eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4NzA3b25vZm5xZHNsY3YifQ.G_H1mX1GWgmro2Oo6EcIc_sAfUJFuEKjoiTybCaYVfc
+  password：eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtOTVnN2tzcnNzZ3BqZ2kifQ.Db-7GNBGSofJSpAtswfZj8xxhi5jXDYTgmYBZaU7w30
 
-  ReportTopic：persistent://aiot/mqtt/iot/8707o/8707onofnqdslcv/report
+  ReportTopic：persistent://aiot/mqtt/iot/m95g7/m95g7ksrssgpjgi/report
 
-  SetTopic：persistent://aiot/mqtt/iot/8707o/8707onofnqdslcv/set'
-gateway_model: VegaGate
-platform_address: https://test-iot-gateway.chintx.com:31191
-prod_secret: yo6exbuwhn
-product_key: 8707o
+  SetTopic：persistent://aiot/mqtt/iot/m95g7/m95g7ksrssgpjgi/set'
+gateway_model: SMGGate
+platform_address: https://iot-gateway.chintx.com:8009
+prod_secret: qrycfgruql
+product_key: m95g7

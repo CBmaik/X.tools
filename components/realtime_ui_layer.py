@@ -7,11 +7,10 @@ from collections import deque
 
 from PyQt6.QtCore import QObject, QTimer, Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import QTableWidgetItem
 
 from utils.logger import debug_log, global_logger
 from utils.qt_main_thread import run_on_main_thread
-from utils.runtime_tuning import realtime_batch_threshold_large, realtime_merge_window_ms
+from utils.runtime_tuning import realtime_batch_threshold_large
 
 BATCH_THRESHOLD_SMALL = 5
 BATCH_THRESHOLD_LARGE = 50
@@ -328,7 +327,7 @@ class RealtimeUILayer:
 
     def get_column_mapping(self, table):
         if table is None:
-            return {'_name': 2, 'key': 3, 'val': 4, 'publish_val': 5, 'ts': 6}
+            return {'_name': 2, 'key': 3, 'val': 4, 'publish_val': 5, 'ts': 6, 'sync': 7}
 
         is_event_data = getattr(table, 'is_event_data', False)
         is_service_data = getattr(table, 'is_service_data', False)
@@ -344,13 +343,15 @@ class RealtimeUILayer:
             }
         elif is_service_data:
             mapping = {
-                'identifier': 2, 'key': 3,
-                'publish_val': 5, 'ts': 6,
+                'ServiceName': 2, '_name': 2, 'identifier': 3, 'key': 4,
+                'input_val': 5, 'input_ts': 6, 'val': 7,
+                'output_val': 8, 'output_ts': 9,
+                'publish_val': 10, 'ts': 11,
             }
         else:
             mapping = {
                 '_name': 2, 'key': 3, 'val': 4,
-                'publish_val': 5, 'ts': 6,
+                'publish_val': 5, 'ts': 6, 'sync': 7,
             }
 
         self._cached_column_mapping = mapping

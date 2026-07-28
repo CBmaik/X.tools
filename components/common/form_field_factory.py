@@ -75,6 +75,7 @@ def create_copyable_line_edit(
     placeholder: str = "",
     readonly: bool = False,
     use_mqtt_style: bool = False,
+    show_edit_button: bool = False,
     **kwargs,
 ) -> CopyableLineEdit:
     use_gateway = getattr(form, "_gateway_mode", False) and not (
@@ -85,6 +86,7 @@ def create_copyable_line_edit(
         readonly=readonly,
         placeholder=placeholder,
         use_gateway_style=use_gateway,
+        show_edit_button=show_edit_button,
     )
 
 
@@ -110,6 +112,9 @@ def create_text_edit(
     if use_mqtt_style or form._mqtt_mode:
         edit.setObjectName("MqttFormInput")
 
+    from components.scrollbar_helper import install_custom_scrollbars
+
+    install_custom_scrollbars(edit)
     return edit
 
 
@@ -143,7 +148,14 @@ def create_combo_box(
         if mqtt_combo:
             combo.setStyleSheet(mqtt_combo)
             combo.setObjectName("MqttFormCombo")
+    else:
+        combo_style = global_style_manager.get_style("form", "combo_box")
+        if combo_style:
+            combo.setStyleSheet(combo_style)
 
+    from components.scrollbar_helper import install_combo_scrollbars
+
+    install_combo_scrollbars(combo)
     return combo
 
 

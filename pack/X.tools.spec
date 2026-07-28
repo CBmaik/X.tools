@@ -1,10 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for X.tools.
-
-Avoid importing the ``utils.xiaotai`` package root during binary dependency
-analysis (PyInstaller isolated subprocess crash on Windows). Collect xiaotai
-leaf modules from the filesystem instead.
-"""
+"""PyInstaller spec for X.tools."""
 import os
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -53,20 +48,58 @@ EXCLUDED_MODULES = [
     "setuptools",
     "pkg_resources",
     "_distutils_hack",
+    # Optional / leaked deps not used by the frozen app.
+    "websockets",
+    "websocket",
+    "clr",
 ]
 
 
-def collect_tree_modules(relative_dir: str) -> list[str]:
-    """Collect import names for every .py file under a project directory."""
-    base = os.path.join(PROJECT_ROOT, relative_dir)
-    modules: list[str] = []
-    for root, _dirs, files in os.walk(base):
-        for filename in files:
-            if not filename.endswith(".py") or filename == "__init__.py":
-                continue
-            rel_path = os.path.relpath(os.path.join(root, filename), PROJECT_ROOT)
-            modules.append(rel_path.replace(os.sep, ".")[:-3])
-    return modules
+def _dest_name(entry) -> str:
+    """Normalize TOC entry dest path (PyInstaller 5/6 tuple shapes)."""
+    if isinstance(entry, (tuple, list)) and len(entry) >= 1:
+        return str(entry[0]).replace("\\", "/").lower()
+    return str(entry).replace("\\", "/").lower()
+
+
+def _filter_binaries(binaries):
+    """Drop unused Qt software OpenGL and PDF plugins (~24MB)."""
+    drop_names = (
+        "opengl32sw.dll",
+        "qt6pdf.dll",
+        "qt6pdfwidgets.dll",
+        "qtpdf",
+    )
+    out = []
+    for entry in binaries:
+        name = _dest_name(entry)
+        base = name.rsplit("/", 1)[-1]
+        if any(tok in name or base == tok for tok in drop_names):
+            continue
+        if base.endswith(".dll") and "pdf" in base and "qt" in base:
+            continue
+        out.append(entry)
+    return out
+
+
+def _filter_datas(datas):
+    """Keep only zh_CN Qt translations; drop other locale packs."""
+    out = []
+    for entry in datas:
+        name = _dest_name(entry)
+        is_qt_translation = (
+            ("/translations/" in name or name.startswith("translations/"))
+            and ("pyqt" in name or "/qt6/" in name or name.startswith("qt6/"))
+        )
+        if is_qt_translation:
+            if "zh_cn" in name or "zh-cn" in name:
+                out.append(entry)
+            continue
+        # Defensive: PDF-related Qt data if any.
+        if "qt6pdf" in name or "/qtpdf" in name:
+            continue
+        out.append(entry)
+    return out
 
 
 def dedupe(items: list[str]) -> list[str]:
@@ -80,18 +113,14 @@ def dedupe(items: list[str]) -> list[str]:
     return out
 
 
+# Root modules loaded via importlib (not under components/utils) + MQTT client hooks.
 hiddenimports = [
     "main_window",
+    "main_window_ai_mixin",
     "page_manager",
-    "utils.folder_manager",
-    "utils.logger",
-    "utils.memory_monitor",
-    "utils.path_manager",
-    "utils.env_diagnostic",
-    "components.table.shared.l2_refresh_service",
-    "utils.mqtt",
-    "utils.mqtt_engine",
-    "utils.mqtt_engine.connection_pool",
+    "sidebar",
+    "tooltip",
+    "window_base",
     "paho.mqtt.client",
     "paho.mqtt.publish",
     "paho.mqtt.subscribe",
@@ -101,8 +130,7 @@ hiddenimports = [
 ]
 
 hiddenimports += collect_submodules("components")
-hiddenimports += collect_submodules("utils", filter=lambda name: name != "utils.xiaotai")
-hiddenimports += collect_tree_modules(os.path.join("utils", "xiaotai"))
+hiddenimports += collect_submodules("utils")
 hiddenimports = dedupe(hiddenimports)
 
 icon_path = os.path.join(PROJECT_ROOT, "creatives", "X.tools.ico")
@@ -115,7 +143,12 @@ a = Analysis(
     datas=[
         (os.path.join(PROJECT_ROOT, "creatives"), "creatives"),
         (os.path.join(PROJECT_ROOT, "version.txt"), "."),
-        (os.path.join(PROJECT_ROOT, "utils", "xiaotai", "config"), "utils/xiaotai/config"),
+        (os.path.join(PROJECT_ROOT, "update_log.txt"), "."),
+        # NOTE: Do NOT bundle pagePerformance/, addons/, node_modules/, data/, or Playwright
+        # browsers into the main EXE. Runtime writes config/, logs/, MessageBody/, data/
+        # next to the EXE. Page-performance ships as a separate zip
+        # (scripts/build_perf_addon.ps1 -> pack/dist/pagePerformance-addon.zip) extracted to
+        # <EXE_DIR>/addons/pagePerformance/ at runtime.
     ],
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -125,6 +158,9 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+a.binaries = _filter_binaries(a.binaries)
+a.datas = _filter_datas(a.datas)
 
 pyz = PYZ(a.pure)
 

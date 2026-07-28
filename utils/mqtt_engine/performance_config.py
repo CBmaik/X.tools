@@ -172,8 +172,8 @@ def wire_publish_gap_min_ms(default: int = 5) -> int:
     return max(0, _int_env("MQTT_WIRE_PUBLISH_GAP_MIN_MS", default))
 
 
-def publish_max_devs_per_message(default: int = 1) -> int:
-    """每 MQTT 消息最大设备数（默认 1，与历史 Broker rc=7 行为一致）。"""
+def publish_max_devs_per_message(default: int = 2) -> int:
+    """每 MQTT 消息最大设备数（默认 2；Broker fault 时强制回退 1）。"""
     from .publish_backpressure import max_devs_per_message
 
     return max_devs_per_message(default)
@@ -182,3 +182,8 @@ def publish_max_devs_per_message(default: int = 1) -> int:
 def outbound_max_payload_kb(default: int = 768) -> int:
     """Outbound MQTT payload safety cap in KiB; 0 disables the cap."""
     return max(0, _int_env("MQTT_OUTBOUND_MAX_PAYLOAD_KB", default))
+
+
+def mqtt_keepalive_sec(default: int = 120) -> int:
+    """Paho connect_async keepalive（秒）；默认 120，降低高吞吐下 60s 误杀风险。"""
+    return max(10, _int_env("MQTT_KEEPALIVE_SEC", default))

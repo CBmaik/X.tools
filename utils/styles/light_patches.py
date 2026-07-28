@@ -9,7 +9,7 @@ Theme Parity（与深色 mqtt_page 同结构，仅换 token）：
 
 from __future__ import annotations
 
-from utils.design_tokens import color, primary_rgba, state_layer_hover, state_layer_pressed
+from utils.design_tokens import color, primary_rgba, radius, state_layer_hover, state_layer_pressed
 from utils.surface_styles import (
     flat_combo_stylesheet,
     flat_input_stylesheet,
@@ -31,17 +31,21 @@ def apply_light_patches(light_palettes: dict, down_arrow_path: str) -> None:
     finalize_light_palettes(light_palettes, down_arrow_path)
 
 
-def _reapply_light_glass_surfaces(light_palettes: dict) -> None:
-    """兼容旧调用：委托定向玻璃重刷。"""
-    from utils.styles.palette_pipeline import reglass_light_categories
-
-    reglass_light_categories(light_palettes)
-
-
 def _patch_light_dialog_styles(light_palettes: dict, down_arrow_path: str) -> None:
     from utils.dialog_light_styles import apply_light_dialog_patches
 
     apply_light_dialog_patches(light_palettes, down_arrow_path)
+
+
+def _patch_light_mqtt_message_popup(light_palettes: dict) -> None:
+    """MQTT 消息弹层：浅色用 foreground/muted，避免白字留在浅底上。"""
+    from utils.styles.mqtt_message_popup import build_styles
+
+    light_palettes["mqtt_message_popup"] = build_styles(
+        down_arrow_path="",
+        calendar_path="",
+        dark=False,
+    )
 
 
 def _patch_light_toolbar_buttons(light_palettes: dict) -> None:
@@ -85,6 +89,36 @@ QPushButton:hover {{
     background: {hover};
     color: {fg};
 }}"""
+    button["sidebar_menu"] = f"""QPushButton {{
+    background: transparent;
+    border: none;
+    font-size: 14px;
+    color: {muted};
+    text-align: center;
+    padding: 0px;
+    border-radius: 4px;
+}}
+QPushButton:pressed {{
+    background: {pressed};
+    color: {fg};
+    border-radius: 4px;
+}}
+QPushButton:focus {{
+    outline: none;
+    background: transparent;
+    color: {muted};
+}}
+QPushButton:focus-visible {{
+    outline: none;
+    background: {focus_bg};
+    color: {fg};
+    border-radius: 4px;
+}}
+QPushButton:hover {{
+    background: {hover};
+    color: {fg};
+    border-radius: 4px;
+}}"""
     button["settings_active"] = f"""QPushButton {{
     background: {active_bg};
     border: none;
@@ -115,13 +149,14 @@ QPushButton:hover {{
     color: {active_fg};
     border-radius: 15px;
 }}"""
-    chip_bg = _lt("surface")
-    chip_hover = _lt("surface-elevated")
+    chip_bg = _lt("surface-inset")
+    chip_hover = _lt("input-inset-hover")
+    chip_border = _lt("border")
     button["settings_text_button"] = f"""QPushButton {{
     background: {chip_bg};
-    border: none;
+    border: 1px solid {chip_border};
     font-size: 11px;
-    font-weight: 500;
+    font-weight: 600;
     color: {fg};
     text-align: center;
     border-radius: 6px;
@@ -133,32 +168,39 @@ QPushButton:hover {{
 }}
 QPushButton:pressed {{
     background: {pressed};
+    border: 1px solid {chip_border};
     color: {fg};
     border-radius: 6px;
 }}
 QPushButton:focus {{
     outline: none;
     background: {chip_bg};
+    border: 1px solid {chip_border};
     color: {fg};
     border-radius: 6px;
 }}
 QPushButton:focus-visible {{
     outline: none;
     background: {focus_bg};
+    border: 1px solid {chip_border};
     color: {active_fg};
     border-radius: 6px;
 }}
 QPushButton:hover {{
     background: {chip_hover};
+    border: 1px solid {chip_border};
     color: {fg};
     border-radius: 6px;
 }}"""
+    active_solid = _lt("primary")
+    active_solid_hover = _lt("primary-hover")
+    on_primary = _lt("on-primary")
     button["settings_text_button_active"] = f"""QPushButton {{
-    background: {primary_rgba(0.14)};
-    border: none;
+    background: {active_solid};
+    border: 1px solid {active_solid};
     font-size: 11px;
-    font-weight: 500;
-    color: {active_fg};
+    font-weight: 600;
+    color: {on_primary};
     text-align: center;
     border-radius: 6px;
     padding: 0px 6px;
@@ -168,25 +210,29 @@ QPushButton:hover {{
     height: 26px;
 }}
 QPushButton:pressed {{
-    background: {primary_rgba(0.20)};
-    color: {active_fg};
+    background: {active_solid_hover};
+    border: 1px solid {active_solid_hover};
+    color: {on_primary};
     border-radius: 6px;
 }}
 QPushButton:focus {{
     outline: none;
-    background: {primary_rgba(0.14)};
-    color: {active_fg};
+    background: {active_solid};
+    border: 1px solid {active_solid};
+    color: {on_primary};
     border-radius: 6px;
 }}
 QPushButton:focus-visible {{
     outline: none;
-    background: {primary_rgba(0.20)};
-    color: {active_fg};
+    background: {active_solid_hover};
+    border: 1px solid {active_solid_hover};
+    color: {on_primary};
     border-radius: 6px;
 }}
 QPushButton:hover {{
-    background: {primary_rgba(0.18)};
-    color: {active_fg};
+    background: {active_solid_hover};
+    border: 1px solid {active_solid_hover};
+    color: {on_primary};
     border-radius: 6px;
 }}"""
     button["sidebar_icon"] = f"""QPushButton {{
@@ -283,7 +329,8 @@ QPushButton:hover {{
     background: transparent;
     border: none;
     border-radius: 3px;
-    padding: 0px;
+    padding: 0;
+    margin: 0;
     font-size: 16px;
     color: {muted};
     text-align: center;
@@ -312,8 +359,8 @@ def _patch_light_tab_bar_styles(light_palettes: dict) -> None:
     tab = light_palettes.get("tab")
     if tab is not None:
         canvas = _lt("surface")
-        elevated = _lt("surface-elevated")
-        fg = _lt("foreground")
+        _lt("surface-elevated")
+        _lt("foreground")
         tab_inactive = "#4A5654"
         primary = _lt("primary")
         tab["top_container"] = "background: transparent; border: none;"
@@ -321,7 +368,8 @@ def _patch_light_tab_bar_styles(light_palettes: dict) -> None:
         tab["normal"] = f"""background: transparent;
 border: none;
 border-radius: 6px;"""
-        tab["active"] = f"""background: {_lt('surface-inset')};
+        # active 底透明，选中面由滑动胶囊指示器承担
+        tab["active"] = f"""background: transparent;
 border: none;
 border-radius: 6px;"""
         tab["label_active"] = f"""background: transparent;
@@ -342,7 +390,10 @@ def _patch_light_window_surfaces(light_palettes: dict) -> None:
     if window_styles is not None:
             window_styles["right_container"] = f"background: {_lt('surface')}; border: none;"
             window_styles["left_container"] = "background: transparent; border: none;"
-            window_styles["main_window"] = f"background: {_lt('background')}; border-radius: 10px; border: none;"
+            window_styles["main_window"] = (
+                f"background: {_lt('background')}; "
+                f"border-radius: {radius('window')}px; border: none;"
+            )
             window_styles["sidebar"] = f"background: {_lt('surface-elevated')}; border: none;"
     scrollbar_styles = light_palettes.get("scrollbar")
     if scrollbar_styles is not None:
@@ -416,39 +467,6 @@ def _patch_light_window_surfaces(light_palettes: dict) -> None:
             }"""
 
 
-def _patch_light_file_list_styles(light_palettes: dict) -> None:
-    """浅色设备列表顶栏：搜索区与操作按钮在浅灰侧栏上清晰可辨。"""
-    file_list = light_palettes.get("file_list")
-    if file_list is not None:
-        file_list["background_blur"] = f"""background: {_lt('surface-inset')};
-border: none;
-border-radius: 8px;"""
-        hover = state_layer_hover(dark=False)
-        pressed = state_layer_pressed(dark=False)
-        focus_bg = primary_rgba(0.12)
-        file_list["button"] = f"""QPushButton {{
-                border: none;
-                background: transparent;
-                border-radius: 4px;
-                min-width: 26px;
-                min-height: 20px;
-                padding: 2px 4px;
-            }}
-            QPushButton:pressed {{
-                background: {pressed};
-            }}
-            QPushButton:focus {{
-                outline: none;
-            }}
-            QPushButton:focus-visible {{
-                outline: none;
-                background: {focus_bg};
-            }}
-            QPushButton:hover {{
-                background: {hover};
-            }}"""
-
-
 def _patch_light_publish_panel(light_palettes: dict) -> None:
     """浅色发布面板：仅标签文字，表面/控件由 glass 层负责。"""
     publish_styles = light_palettes.get("publish_control")
@@ -483,7 +501,7 @@ def _patch_light_mode_toggle_buttons(light_palettes: dict) -> None:
             return
 
     fg = _lt("foreground")
-    elevated = _lt("surface-elevated")
+    _lt("surface-elevated")
     surface = _lt("surface")
     inset = _lt("surface-inset")
     primary = _lt("primary")
@@ -545,9 +563,9 @@ def _patch_light_mqtt_page_styles(light_palettes: dict, down_arrow_path: str) ->
             return
 
     canvas = _lt("surface")
-    surface = _lt("surface")
+    _lt("surface")
     fg = _lt("foreground")
-    muted = _lt("muted")
+    _lt("muted")
     primary = _lt("primary")
     primary_hover = _lt("primary-hover")
     on_primary = _lt("on-primary")
@@ -591,7 +609,7 @@ font-weight: bold;"""
     mqtt["section_card"] = f"""QFrame#MqttConfigSection {{
     background-color: {elevated};
     border: 1px solid {_lt("border-subtle")};
-    border-radius: 16px;
+    border-radius: {radius("xl")}px;
 }}"""
     mqtt["section_header"] = f"""QLabel#MqttSectionHeader {{
     color: {fg};
@@ -710,22 +728,33 @@ QPushButton#MqttActionButton:disabled {{
     color: {primary_hover};
     border: none;
 }}"""
-    mqtt["log_toggle_pill"] = f"""QPushButton#MqttLogTogglePill {{
-    background-color: {elevated};
+    mqtt["log_status_toggle"] = f"""QPushButton#MqttLogToggle {{
+    background-color: transparent;
     color: {primary};
     border: none;
     outline: none;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-    padding: 5px 14px;
-    border-radius: 14px;
+    padding: 2px 8px;
+    border-radius: 0px;
 }}
-QPushButton#MqttLogTogglePill:hover {{
+QPushButton#MqttLogToggle:hover {{
     background-color: {inset};
     color: {primary_hover};
 }}
-QPushButton#MqttLogTogglePill:focus {{
+QPushButton#MqttLogToggle[logVisible="true"] {{
+    color: #0D9488;
+}}
+QPushButton#MqttLogToggle[logVisible="true"]:hover {{
+    color: #0F766E;
+    background-color: {inset};
+}}
+QPushButton#MqttLogToggle:disabled {{
+    color: {primary};
+    background-color: transparent;
+}}
+QPushButton#MqttLogToggle:focus {{
     outline: none;
     border: none;
 }}"""

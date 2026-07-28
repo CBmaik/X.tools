@@ -91,7 +91,11 @@ class PointsTableDataFetcher:
         return PublishScope.from_table(self.table)
 
     def fetch_publish_batch_direct(self, keys) -> dict:
-        """发布列轻量批量读：优先 Tab publish.db，回退 global。"""
+        """发布列轻量批量读：优先 Tab publish.db（按 data_type 分区）。
+
+        事件/服务分区为空时不得回退到测点 QueryEngine / 共享倒排索引，
+        否则会把测点发布值串到事件表。
+        """
         if not keys:
             return {}
         scope = self._resolve_scope()
@@ -102,12 +106,17 @@ class PointsTableDataFetcher:
             from components.table.publish_hydrator import global_publish_hydrator
 
             cached = global_publish_hydrator.get_batch_from_cache(
-                scope.tab_title, scope.file_name, keys
+                scope.tab_title,
+                scope.file_name,
+                keys,
+                data_type=scope.data_type,
             )
             if cached and len(cached) >= len({str(k) for k in keys if k}):
                 return cached
 
             if not publish_read.has_point_latest_data(scope):
+                if scope.data_type != "point":
+                    return dict(cached) if cached else {}
                 return self._fetch_publish_batch_fallback(keys)
 
             raw = publish_read.get_point_latest_batch(scope, keys)
@@ -126,10 +135,12 @@ class PointsTableDataFetcher:
             return result
         except Exception as exc:
             global_logger.warning(f"[DataFetcher] 发布列批量读取失败: {exc}")
+            if scope.data_type != "point":
+                return {}
             return self._fetch_publish_batch_fallback(keys)
 
     def _fetch_publish_batch_fallback(self, keys) -> dict:
-        """point_latest 为空时降级到 QueryEngine（mqtt_messages 扫描）。"""
+        """仅测点：point_latest 为空时降级到 QueryEngine（mqtt_messages 扫描）。"""
         try:
             raw = self.batch_get_latest_point_data_optimized_v3(keys)
             return {

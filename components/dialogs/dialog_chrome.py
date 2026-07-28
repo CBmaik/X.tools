@@ -2,24 +2,56 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from components.common.close_x_button import CloseXButton
+from components.common.popup_drag import PopupDragController
 from utils.style_manager import global_style_manager
 
 
 def make_close_button(dialog: QDialog, parent: QWidget | None = None) -> QPushButton:
-    """创建统一 × 关闭按钮，复用网关弹窗一致样式。"""
-    btn = QPushButton("×", parent or dialog)
+    """创建统一 × 关闭按钮（28×28，app_dialog.close_button）。"""
+    btn = CloseXButton(parent or dialog)
     btn.setObjectName("DialogHeaderCloseBtn")
-    btn.setFlat(True)
     btn.setFixedSize(28, 28)
-    btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    btn.setStyleSheet(
-        global_style_manager.get_style("button", "window_control_close")
-    )
+    style = global_style_manager.get_style("app_dialog", "close_button")
+    if not style:
+        style = global_style_manager.get_style("button", "window_control_close")
+    btn.setStyleSheet(style or "")
     btn.clicked.connect(dialog.reject)
+    return btn
+
+
+def apply_gateway_close_button_theme(btn: QPushButton | None) -> None:
+    """按当前主题刷新 GatewayCloseBtn 图标与 QSS。"""
+    if btn is None:
+        return
+    try:
+        from utils.path_manager import global_path_manager
+
+        sm = global_style_manager
+        btn.setStyleSheet(sm.get_style("gateway_dialog", "close_button") or "")
+        icon_name = "close_icon.svg" if sm.is_dark_mode else "close_icon_dark.svg"
+        icon_path = global_path_manager.get_icon_path(icon_name)
+        btn.setIcon(QIcon(QPixmap(icon_path)))
+        btn.setIconSize(QSize(16, 16))
+    except Exception:
+        pass
+
+
+def make_gateway_close_button(
+    on_click,
+    parent: QWidget | None = None,
+) -> QPushButton:
+    """创建网关风格关闭按钮（SVG 图标 + gateway_dialog.close_button）。"""
+    btn = QPushButton(parent)
+    btn.setObjectName("GatewayCloseBtn")
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    apply_gateway_close_button_theme(btn)
+    if callable(on_click):
+        btn.clicked.connect(on_click)
     return btn
 
 
@@ -29,6 +61,10 @@ def apply_frameless_dialog_flags(dialog: QDialog) -> None:
     dialog.setWindowFlag(Qt.WindowType.WindowTitleHint, False)
     dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
     dialog.setWindowFlag(Qt.WindowType.WindowSystemMenuHint, False)
+    # 非 ModalDialog 子类（如 MQTT 消息弹窗）也可启用统一圆角外壳
+    init_shell = getattr(dialog, "_init_rounded_shell", None)
+    if callable(init_shell):
+        init_shell()
 
 
 class DialogHeaderBar(QWidget):
@@ -45,8 +81,7 @@ class DialogHeaderBar(QWidget):
     ):
         super().__init__(parent or dialog)
         self._dialog = dialog
-        self._dragging = False
-        self._drag_offset = QPoint()
+        self._drag = PopupDragController(dialog)
         self.setObjectName("DialogHeaderBar")
 
         layout = QHBoxLayout(self)
@@ -75,34 +110,33 @@ class DialogHeaderBar(QWidget):
         sm = global_style_manager
         bar_style = sm.get_style("app_dialog", "header_bar")
         title_style = sm.get_style("app_dialog", "header_title")
-        close_style = sm.get_style("button", "window_control_close")
+        close_style = sm.get_style("app_dialog", "close_button") or sm.get_style(
+            "button", "window_control_close"
+        )
         if bar_style:
             self.setStyleSheet(bar_style)
         if title_style:
             self._title_label.setStyleSheet(title_style)
         if self._close_btn is not None:
-            self._close_btn.setStyleSheet(
-                close_style or sm.get_style("button", "window_control_close")
-            )
+            self._close_btn.setStyleSheet(close_style or "")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._dragging = True
-            self._drag_offset = event.globalPosition().toPoint() - self._dialog.frameGeometry().topLeft()
+            self._drag.start(event.globalPosition().toPoint())
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._dragging and event.buttons() == Qt.MouseButton.LeftButton:
-            self._dialog.move(event.globalPosition().toPoint() - self._drag_offset)
+        if self._drag.dragging and event.buttons() == Qt.MouseButton.LeftButton:
+            self._drag.update(event.globalPosition().toPoint())
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._dragging = False
+            self._drag.stop()
             event.accept()
             return
         super().mouseReleaseEvent(event)

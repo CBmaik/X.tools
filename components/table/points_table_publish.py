@@ -6,13 +6,11 @@ from __future__ import annotations
 class PointsTablePublishMixin:
     """发布值/时间列逻辑（由 PointsTableCore 混入）。"""
 
-    PUBLISH_PREFETCH_CHUNK = 200
-
     def _publish_col_index(self) -> int:
         if self.is_event_data:
             return 7
         if self.is_service_data:
-            return 6
+            return 10
         return 5
 
     def get_point_for_display_row(self, display_row):
@@ -54,21 +52,6 @@ class PointsTablePublishMixin:
                 seen.add(key)
                 keys.append(key)
         return keys
-
-    def batch_prefetch_publish_data(self, keys):
-        if not keys or not getattr(self, "data_fetcher", None):
-            return {}
-        fetcher = self.data_fetcher
-        merged = {}
-        for i in range(0, len(keys), self.PUBLISH_PREFETCH_CHUNK):
-            batch = keys[i : i + self.PUBLISH_PREFETCH_CHUNK]
-            try:
-                part = fetcher.fetch_publish_batch_direct(batch)
-                if part:
-                    merged.update(part)
-            except Exception:
-                pass
-        return merged
 
     def _publish_row_matches_lookup_key(self, row_point, lookup_key):
         if not lookup_key or not isinstance(row_point, dict):

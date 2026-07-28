@@ -56,6 +56,30 @@ class PathManager:
         self.resource_path_cache[relative_path] = resource_path
         return resource_path
 
+    def resolve_data_file(self, relative_path: str) -> str:
+        """定位打包/开发环境下可读的数据文件（优先 _MEIPASS，其次 exe 同目录）。"""
+        relative_path = relative_path.replace("/", os.sep).replace("\\", os.sep)
+        cache_key = f"data_file:{relative_path}"
+        if cache_key in self.resource_path_cache:
+            return self.resource_path_cache[cache_key]
+
+        candidates = [
+            os.path.join(self.resource_base_path, relative_path),
+        ]
+        runtime_candidate = os.path.join(self.runtime_base_path, relative_path)
+        if os.path.abspath(runtime_candidate) != os.path.abspath(candidates[0]):
+            candidates.append(runtime_candidate)
+
+        for path in candidates:
+            abs_path = os.path.abspath(path)
+            if os.path.isfile(abs_path):
+                self.resource_path_cache[cache_key] = abs_path
+                return abs_path
+
+        fallback = os.path.abspath(candidates[0])
+        self.resource_path_cache[cache_key] = fallback
+        return fallback
+
     def get_config_path(self) -> str:
         config_path = os.path.abspath(os.path.join(self.runtime_base_path, "config"))
         os.makedirs(config_path, exist_ok=True)
@@ -65,6 +89,18 @@ class PathManager:
         log_path = os.path.abspath(os.path.join(self.runtime_base_path, "logs"))
         os.makedirs(log_path, exist_ok=True)
         return log_path
+
+    def get_data_path(self) -> str:
+        """根目录 data/：运行期可写数据根。"""
+        data_path = os.path.abspath(os.path.join(self.runtime_base_path, "data"))
+        os.makedirs(data_path, exist_ok=True)
+        return data_path
+
+    def get_page_performance_data_path(self) -> str:
+        """页面性能专用数据目录：data/pagePerformance/。"""
+        path = os.path.abspath(os.path.join(self.get_data_path(), "pagePerformance"))
+        os.makedirs(path, exist_ok=True)
+        return path
 
     def get_messagebody_path(self) -> str:
         msg_path = os.path.abspath(os.path.join(self.runtime_base_path, "MessageBody"))
@@ -113,6 +149,16 @@ except Exception as e:
 
         def get_log_path(self):
             return os.path.join(self.get_base_path(), "logs")
+
+        def get_data_path(self):
+            path = os.path.join(self.get_base_path(), "data")
+            os.makedirs(path, exist_ok=True)
+            return path
+
+        def get_page_performance_data_path(self):
+            path = os.path.join(self.get_data_path(), "pagePerformance")
+            os.makedirs(path, exist_ok=True)
+            return path
 
         def get_messagebody_path(self):
             return os.path.join(self.get_base_path(), "MessageBody")

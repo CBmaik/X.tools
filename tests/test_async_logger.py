@@ -6,7 +6,7 @@ import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-from utils.logger import AsyncLogger, global_async_logger, async_debug, async_info, async_warning, async_error
+from utils.logger import AsyncLogger, async_debug, async_info, async_warning, async_error
 
 
 class TestAsyncLogger(unittest.TestCase):
@@ -94,7 +94,7 @@ class TestAsyncLogger(unittest.TestCase):
         """测试异步日志记录异常信息"""
         try:
             raise ValueError("Test exception")
-        except ValueError as e:
+        except ValueError:
             self.async_logger.error("Error occurred", exc_info=True)
         
         time.sleep(0.1)

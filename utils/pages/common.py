@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QFrame
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QFrame
 from PyQt6.QtCore import Qt
 from components.custom_button import IconButton
 from utils.left_container.layout_constants import PAGE_TABLE_PAD_H
@@ -70,37 +70,33 @@ class PageCreatorCommon:
     
     @staticmethod
     def create_tab_container(parent, tab_names, initial_index=0):
-        """创建标签页容器"""
-        # 创建TAB页容器
+        """创建标签页容器（居中胶囊分段控件）。"""
+        from components.page_inner_capsule_tab_bar import PageInnerCapsuleTabBar
+
         tab_container = QWidget(parent)
         tab_container.setObjectName("PageInnerTabBar")
-        apply_themed_style(tab_container, "page_inner_tab_bar")
+        # 必须带 objectName 选择器，否则无选择器规则会级联覆盖子控件胶囊背景
+        tab_container.setStyleSheet(
+            "QWidget#PageInnerTabBar { background: transparent; border: none; }"
+        )
         tab_layout = QHBoxLayout(tab_container)
         tab_layout.setContentsMargins(0, 0, 0, 0)
         tab_layout.setSpacing(0)
-        
-        # 创建TAB页按钮
-        tab_buttons = []
-        
-        # 创建居中布局
+
         center_layout = QHBoxLayout()
         center_layout.addStretch(1)
-        
-        for i, tab_name in enumerate(tab_names):
-            tab_btn = QPushButton(tab_name, tab_container)
-            apply_themed_style(tab_btn, "page_inner_tab")
-            tab_btn.setCheckable(True)
-            tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            tab_buttons.append(tab_btn)
-            center_layout.addWidget(tab_btn)
-        
+
+        capsule = PageInnerCapsuleTabBar(
+            tab_container, tab_names=list(tab_names), initial_index=initial_index
+        )
+        tab_buttons = capsule.buttons()
+        center_layout.addWidget(capsule)
         center_layout.addStretch(1)
         tab_layout.addLayout(center_layout)
-        
-        # 默认选中对应的数据类型tab页
-        if tab_buttons and 0 <= initial_index < len(tab_buttons):
-            tab_buttons[initial_index].setChecked(True)
-        
+
+        tab_container._capsule_bar = capsule  # noqa: SLF001 — switch_tab 滑动入口
+        capsule.set_active_index(initial_index, animated=False)
+
         return tab_container, tab_buttons
     
     @staticmethod

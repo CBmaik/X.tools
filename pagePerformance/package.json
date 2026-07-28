@@ -1,0 +1,38 @@
+{
+  "name": "frontend-perf-tester",
+  "version": "2.0.0",
+  "private": true,
+  "description": "基于 Playwright + Lighthouse + Core Web Vitals 的前端页面性能测试工具（含登录态）",
+  "type": "commonjs",
+  "bin": {
+    "perf-test": "bin/perf-test.js"
+  },
+  "scripts": {
+    "test": "node bin/perf-test.js",
+    "test:unit": "node --test \"test/**/*.test.js\"",
+    "test:example": "node bin/perf-test.js --url https://example.com --open",
+    "test:headed": "node bin/perf-test.js --headed --runs 1 --open",
+    "server": "node bin/perf-server.js",
+    "postinstall": "node ./node_modules/playwright/cli.js install chromium"
+  },
+  "keywords": [
+    "performance",
+    "web-vitals",
+    "lighthouse",
+    "playwright",
+    "core-web-vitals"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "chart.js": "^4.4.7",
+    "commander": "^13.0.0",
+    "lighthouse": "^13.4.0",
+    "open": "^10.1.0",
+    "playwright": "^1.61.1",
+    "web-vitals": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

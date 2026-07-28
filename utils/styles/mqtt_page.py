@@ -2,26 +2,31 @@
 
 from __future__ import annotations
 
+from utils.design_tokens import color, radius
+
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
+    r_xs = radius("xs")
+    r_xl = radius("xl")
+    primary = color("primary", dark=True)
     return {
-            'page': """background: transparent;
-border-top-left-radius: 4px;
-border-top-right-radius: 4px;
+            'page': f"""background: transparent;
+border-top-left-radius: {r_xs}px;
+border-top-right-radius: {r_xs}px;
 border-bottom-left-radius: 0px;
 border-bottom-right-radius: 0px;""",
-            'left_title_container': """background: rgba(255, 255, 255, 0.11);
-border-top-left-radius: 4px;
+            'left_title_container': f"""background: rgba(255, 255, 255, 0.11);
+border-top-left-radius: {r_xs}px;
 border-bottom-left-radius: 0px;""",
             'service_config_label': """color: white;
 font-size: 18px;
 font-weight: bold;""",
-            'service_config_label_highlight': """color: #0D9488;
+            'service_config_label_highlight': f"""color: {primary};
 font-size: 18px;
 font-weight: bold;""",
-            'right_content_container': """background: transparent;
-border-top-right-radius: 4px;
+            'right_content_container': f"""background: transparent;
+border-top-right-radius: {r_xs}px;
 border-bottom-right-radius: 0px;""",
             'config_label': """color: white;
 font-size: 24px;
@@ -30,19 +35,19 @@ text-align: center;
 letter-spacing: 1px;
 margin-top: 0px;
 margin-bottom: 12px;""",
-            'section_card': """QFrame#MqttConfigSection {
+            'section_card': f"""QFrame#MqttConfigSection {{
     background: rgba(255, 255, 255, 0.11);
     border: 1px solid rgba(255, 255, 255, 0.18);
     border-top: 1px solid rgba(255, 255, 255, 0.24);
-    border-radius: 16px;
-}""",
-            'section_accent': """QFrame#MqttSectionAccent {
-    background-color: #0D9488;
+    border-radius: {r_xl}px;
+}}""",
+            'section_accent': f"""QFrame#MqttSectionAccent {{
+    background-color: {primary};
     border: none;
     border-radius: 2px;
     min-width: 3px;
     max-width: 3px;
-}""",
+}}""",
             'section_header': """QLabel#MqttSectionHeader {
     color: rgba(255, 255, 255, 0.95);
     font-size: 15px;
@@ -217,7 +222,9 @@ QPushButton#MqttActionButton:disabled {
     border-radius: 12px;
     font-size: 11px;
     font-weight: bold;
-    padding: 0px;
+    padding: 0;
+    margin: 0;
+    text-align: center;
     outline: none;
 }
 QPushButton:hover {
@@ -233,29 +240,38 @@ QPushButton:pressed {
 QPushButton:focus {
     outline: none;
 }""",
-            'log_toggle_pill': """QPushButton#MqttLogTogglePill {
-    background-color: rgba(13, 148, 136, 0.12);
-    color: rgba(255, 255, 255, 0.88);
-    border: 1px solid rgba(13, 148, 136, 0.38);
+            'log_status_toggle': """QPushButton#MqttLogToggle {
+    background-color: transparent;
+    color: rgba(255, 255, 255, 0.55);
+    border: none;
     outline: none;
     font-size: 12px;
     font-weight: 500;
     font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-    padding: 5px 14px;
-    border-radius: 14px;
+    padding: 2px 8px;
+    border-radius: 0px;
 }
-QPushButton#MqttLogTogglePill:hover {
-    background-color: rgba(13, 148, 136, 0.22);
-    color: #ffffff;
-    border-color: rgba(13, 148, 136, 0.62);
+QPushButton#MqttLogToggle:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.88);
 }
-QPushButton#MqttLogTogglePill:pressed {
-    background-color: rgba(13, 148, 136, 0.32);
-    border-color: rgba(13, 148, 136, 0.75);
+QPushButton#MqttLogToggle:pressed {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.92);
 }
-QPushButton#MqttLogTogglePill:focus {
+QPushButton#MqttLogToggle[logVisible="true"] {
+    color: #0D9488;
+}
+QPushButton#MqttLogToggle[logVisible="true"]:hover {
+    color: #14B8A6;
+    background-color: rgba(13, 148, 136, 0.08);
+}
+QPushButton#MqttLogToggle:disabled {
+    color: rgba(255, 255, 255, 0.28);
+    background-color: transparent;
+}
+QPushButton#MqttLogToggle:focus {
     outline: none;
-    border: 1px solid rgba(13, 148, 136, 0.38);
 }""",
             'log_toolbar_vdivider': """background: rgba(255, 255, 255, 0.1);
 border: none;
@@ -332,12 +348,13 @@ QComboBox#MqttLogToolbarCombo QAbstractItemView::item:selected {
     border-top: 1px solid rgba(255, 255, 255, 0.18);
     border-radius: 12px;
     font-size: 12px;
-    padding: 0 12px;
+    padding: 0 28px 0 30px;
     height: 24px;
     min-height: 24px;
     max-height: 24px;
     min-width: 160px;
     outline: none;
+    text-align: left;
 }
 QLineEdit#MqttLogSearchLine:hover {
     border-color: rgba(255, 255, 255, 0.16);
@@ -348,6 +365,7 @@ QLineEdit#MqttLogSearchLine:focus {
 }
 QLineEdit#MqttLogSearchLine::placeholder {
     color: rgba(255, 255, 255, 0.38);
+    text-align: left;
 }""",
             'log_icon_btn': """QPushButton#MqttLogIconBtn {
     background-color: rgba(0, 0, 0, 0.28);

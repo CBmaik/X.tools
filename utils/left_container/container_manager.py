@@ -1,5 +1,13 @@
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+)
+from PyQt6.QtCore import QEvent, Qt, QTimer, QObject
+from PyQt6.QtGui import QFontMetrics
 from components.file_list_container import FileListContainer
 from components.mqtt_custom_message_panel import MqttCustomMessagePanel
 from components.publish_control import PublishControl
@@ -35,6 +43,7 @@ class LeftContainerManager:
         self._mqtt_file_load_timer.setSingleShot(True)
         self._incremental_load_pending = False
         self._mqtt_file_load_timer.timeout.connect(self._flush_pending_mqtt_file_load)
+        self._settings_button_spacers: dict = {}
 
         # 初始化各个子管理器
         self.file_list_manager = FileListManager(self, main_window, tooltip, tab_manager)
@@ -72,6 +81,7 @@ class LeftContainerManager:
             on_add_file_clicked=self.file_list_manager.handle_add_device_clicked,
             on_export_file_clicked=self.import_export_manager.handle_export_file,
             on_import_file_clicked=self.import_export_manager.handle_import_file,
+            on_batch_update_points_clicked=self.import_export_manager.handle_batch_update_points,
             on_search=self.on_search,
             on_send_toggle=self.toggle_mqtt_send_panel,
         )
@@ -106,60 +116,288 @@ class LeftContainerManager:
         self.settings_button_container = QWidget(self.left_container)
         self.settings_button_container.setStyleSheet("background: transparent;")
         # 设置容器固定高度，确保按钮靠上显示
-        self.settings_button_container.setFixedHeight(38)
-        
+        from utils.left_container.layout_constants import (
+            LEFT_TOP_BAR_GAP_BELOW,
+            LEFT_TOP_BAR_HEIGHT,
+            left_top_bar_margins,
+        )
+
+        self.settings_button_container.setFixedHeight(LEFT_TOP_BAR_HEIGHT)
+
         settings_button_layout = QHBoxLayout(self.settings_button_container)
         settings_button_layout.setSpacing(0)
-        # 设置内容边距，上为0px（向上移动4px），左为34px，右为4px，其余为0
-        settings_button_layout.setContentsMargins(34, 0, 4, 0)
-        
-        # 添加 X.tools 标签
+        # 与收起侧栏展开钮让位：左 34 / 上 0（见 layout_constants.left_top_bar_margins）
+        settings_button_layout.setContentsMargins(*left_top_bar_margins())
+
+        # X.tools 品牌芯片：点击切换更新日志（原独立 UpdateLog 按钮入口已合并至此）
         from utils.theme_styles import xtools_brand_chip_stylesheet, xtools_workspace_brand_html
 
         self.xtools_label = QLabel(
             xtools_workspace_brand_html("mqtt"), self.settings_button_container
         )
-        self.xtools_label.setFixedSize(70, 26)  # 增加宽度以容纳不同长度的文本
+        self.xtools_label.setFixedSize(72, 28)
         self.xtools_label.setStyleSheet(xtools_brand_chip_stylesheet())
         self.xtools_label.setTextFormat(Qt.TextFormat.RichText)
-        # 设置为静态文本，不响应任何点击操作
-        self.xtools_label.setCursor(Qt.CursorShape.ArrowCursor)
-        self.xtools_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.xtools_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.xtools_label.setToolTip("更新日志")
+        self.xtools_label.mousePressEvent = self._on_xtools_label_mouse_press
         settings_button_layout.addWidget(self.xtools_label)
-        
-        # 添加5px间距，将UpdateLog按钮往右移动
-        update_log_spacer = QWidget(self.settings_button_container)
-        update_log_spacer.setFixedWidth(5)
-        update_log_spacer.setStyleSheet("background: transparent;")
-        settings_button_layout.addWidget(update_log_spacer)
-        
-        # 添加UpdateLog图标按钮
-        from components.custom_button import IconButton
-        self.update_log_icon = IconButton(self.settings_button_container, icon_path="creatives/UpdateLog.svg", style_category="button", style_name="settings")
-        self.update_log_icon.setFixedSize(15, 15)  # 设置按钮大小为15x15像素
-        self.update_log_icon.set_icon_size(15, 15)  # 设置图标大小为15x15像素
-        self.update_log_icon.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_log_icon.setToolTip("更新日志")
-        # 连接点击事件
-        self.update_log_icon.clicked.connect(self.on_update_log_clicked)
-        settings_button_layout.addWidget(self.update_log_icon)
         settings_button_layout.addStretch(1)
-        
+
+        # 收起右侧后居中：当前页签胶囊（状态点 + 截断标题）
+        self._init_current_tab_pill(settings_button_layout)
+
+        settings_button_layout.addStretch(1)
+
+        # 展开态：网关 / 订阅 / 连接 / 配置
+        self.settings_actions_host = QWidget(self.settings_button_container)
+        self.settings_actions_host.setStyleSheet("background: transparent;")
+        actions_layout = QHBoxLayout(self.settings_actions_host)
+        actions_layout.setSpacing(0)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        settings_button_layout.addWidget(
+            self.settings_actions_host, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+
+        # 收起右侧容器后：连接 MQTT / 展开 / 最小化 / 关闭（固定宽度，不被胶囊挤压）
+        self.collapsed_chrome_host = QWidget(self.settings_button_container)
+        self.collapsed_chrome_host.setObjectName("CollapsedChromeHost")
+        self.collapsed_chrome_host.setStyleSheet("background: transparent;")
+        self.collapsed_chrome_host.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        chrome_layout = QHBoxLayout(self.collapsed_chrome_host)
+        chrome_layout.setSpacing(0)
+        chrome_layout.setContentsMargins(4, 0, 0, 0)  # 与页签胶囊留出间隙
+        settings_button_layout.addWidget(
+            self.collapsed_chrome_host, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        self.collapsed_chrome_host.hide()
+
         # 设置布局垂直对齐方式为顶部
         settings_button_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        
+
         # 设置按钮容器的大小策略，确保宽度充满左侧容器
         self.settings_button_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        
+        self.settings_button_container.installEventFilter(self._settings_bar_resize_filter())
+
         # 将设置按钮容器添加到左侧垂直布局，并设置对齐方式为顶部
         left_layout.addWidget(self.settings_button_container, alignment=Qt.AlignmentFlag.AlignTop)
-        
-        # 添加5px高度的间距widget（减少10px，使文件列表功能容器往上移动）
+
+        # 顶栏与下方内容间距（与 LEFT_TOP_BAR_GAP_BELOW 一致）
         spacer = QWidget(self.left_container)
-        spacer.setFixedHeight(5)
+        spacer.setFixedHeight(LEFT_TOP_BAR_GAP_BELOW)
         spacer.setStyleSheet("background: transparent;")
         left_layout.addWidget(spacer)
     
+    def _init_current_tab_pill(self, settings_button_layout: QHBoxLayout) -> None:
+        from utils.theme_styles import collapsed_tab_pill_stylesheet
+
+        self._TAB_PILL_PAD_H = 8  # 与页签栏 contentsMargins 左右一致
+        self._TAB_PILL_DOT = 8
+        self._TAB_PILL_GAP = 4
+        self._TAB_PILL_MIN_W = 64
+        self._TAB_PILL_MAX_W = 200
+
+        self.current_tab_pill = QPushButton(self.settings_button_container)
+        self.current_tab_pill.setObjectName("CollapsedTabPill")
+        self.current_tab_pill.setFixedHeight(28)
+        self.current_tab_pill.setMinimumWidth(self._TAB_PILL_MIN_W)
+        self.current_tab_pill.setMaximumWidth(self._TAB_PILL_MAX_W)
+        # Maximum：窄顶栏时优先让出空间给右侧窗控，避免重叠
+        self.current_tab_pill.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+        self.current_tab_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.current_tab_pill.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.current_tab_pill.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.current_tab_pill.setStyleSheet(collapsed_tab_pill_stylesheet())
+        self.current_tab_pill.clicked.connect(self.show_current_tab_menu)
+
+        # 与页签栏一致：左右 8、圆点与标题间距 4
+        pill_layout = QHBoxLayout(self.current_tab_pill)
+        pill_layout.setContentsMargins(self._TAB_PILL_PAD_H, 0, self._TAB_PILL_PAD_H, 0)
+        pill_layout.setSpacing(self._TAB_PILL_GAP)
+
+        self._tab_pill_dot = QLabel(self.current_tab_pill)
+        self._tab_pill_dot.setFixedSize(8, 8)
+        self._tab_pill_dot.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._tab_pill_dot.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        pill_layout.addWidget(self._tab_pill_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._tab_pill_title = QLabel(self.current_tab_pill)
+        self._tab_pill_title.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self._tab_pill_title.setAlignment(
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+        )
+        pill_layout.addWidget(self._tab_pill_title, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._tab_pill_full_title = ""
+        settings_button_layout.addWidget(
+            self.current_tab_pill, 0, Qt.AlignmentFlag.AlignVCenter
+        )
+        self.current_tab_pill.hide()
+
+    def _settings_bar_resize_filter(self) -> QObject:
+        """顶栏宽度变化时重算页签胶囊，避免与窗控重叠。"""
+        existing = getattr(self, "_settings_bar_filter", None)
+        if existing is not None:
+            return existing
+
+        manager = self
+
+        class _Filter(QObject):
+            def eventFilter(self, watched, event):  # noqa: N802
+                if event.type() == QEvent.Type.Resize:
+                    pill = getattr(manager, "current_tab_pill", None)
+                    if pill is not None and pill.isVisible():
+                        manager.refresh_current_tab_pill()
+                return False
+
+        self._settings_bar_filter = _Filter(self.settings_button_container)
+        return self._settings_bar_filter
+
+    def set_collapsed_tab_pill_visible(self, visible: bool) -> None:
+        pill = getattr(self, "current_tab_pill", None)
+        if pill is None:
+            return
+        if visible:
+            pill.show()
+            # 等 chrome 入列后再按可用宽度布局
+            QTimer.singleShot(0, self.refresh_current_tab_pill)
+        else:
+            pill.hide()
+
+    def _tab_pill_slot_width(self) -> int:
+        """顶栏中留给页签胶囊的最大可用宽度（品牌与窗控之间）。"""
+        from utils.left_container.layout_constants import (
+            LEFT_TOP_BAR_MARGIN_LEFT,
+            LEFT_TOP_BAR_MARGIN_RIGHT,
+        )
+
+        container = getattr(self, "settings_button_container", None)
+        if container is None:
+            return getattr(self, "_TAB_PILL_MAX_W", 200)
+
+        layout = container.layout()
+        margins = layout.contentsMargins() if layout is not None else None
+        ml = margins.left() if margins is not None else LEFT_TOP_BAR_MARGIN_LEFT
+        mr = margins.right() if margins is not None else LEFT_TOP_BAR_MARGIN_RIGHT
+
+        brand = getattr(self, "xtools_label", None)
+        brand_w = brand.width() if brand is not None else 72
+
+        chrome = getattr(self, "collapsed_chrome_host", None)
+        chrome_w = 0
+        if chrome is not None and chrome.isVisible():
+            chrome_w = max(chrome.sizeHint().width(), chrome.minimumSizeHint().width())
+            if chrome_w <= 0:
+                chrome_w = chrome.width()
+
+        # 两侧 stretch 区各保留少量间隙，避免贴死
+        gap = 8
+        avail = container.width() - ml - mr - brand_w - chrome_w - gap * 2
+        min_w = getattr(self, "_TAB_PILL_MIN_W", 64)
+        max_w = getattr(self, "_TAB_PILL_MAX_W", 200)
+        return max(min_w, min(max_w, avail))
+
+    def refresh_current_tab_pill(self) -> None:
+        """刷新收起态页签胶囊：按内容扩展，但不超过顶栏可用宽度。"""
+        pill = getattr(self, "current_tab_pill", None)
+        title_label = getattr(self, "_tab_pill_title", None)
+        dot = getattr(self, "_tab_pill_dot", None)
+        if pill is None or title_label is None or dot is None:
+            return
+
+        title = get_active_tab_title(self.tab_manager) or "无页签"
+        self._tab_pill_full_title = title
+        # 收起态点击即弹出菜单，不再挂悬停长标题提示（避免遮挡下拉）
+        pill.setToolTip("")
+
+        pad = getattr(self, "_TAB_PILL_PAD_H", 8)
+        gap = getattr(self, "_TAB_PILL_GAP", 4)
+        dot_w = getattr(self, "_TAB_PILL_DOT", 8)
+        min_w = getattr(self, "_TAB_PILL_MIN_W", 64)
+        slot_w = self._tab_pill_slot_width()
+
+        from utils.qt_font_utils import ensure_positive_point_size
+
+        metrics = QFontMetrics(ensure_positive_point_size(title_label.font(), default_pt=10))
+        text_w = metrics.horizontalAdvance(title)
+        content_w = pad * 2 + dot_w + gap + text_w + 2
+        width = max(min_w, min(slot_w, content_w))
+        pill.setFixedWidth(width)
+
+        avail = max(24, width - pad * 2 - dot_w - gap)
+        title_label.setText(
+            metrics.elidedText(title, Qt.TextElideMode.ElideRight, avail)
+        )
+
+        from utils.mqtt import MqttConnectionStatus, global_mqtt_manager
+        from utils.mqtt_status_colors import mqtt_status_indicator_stylesheet
+
+        status = MqttConnectionStatus.DISCONNECTED
+        try:
+            if title and title != "无页签":
+                status = global_mqtt_manager.get_status(title)
+        except Exception:
+            pass
+        dot.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        dot.setStyleSheet(mqtt_status_indicator_stylesheet(status))
+        tip = {
+            MqttConnectionStatus.DISCONNECTED: "未连接",
+            MqttConnectionStatus.CONNECTING: "连接中",
+            MqttConnectionStatus.RECONNECTING: "重连中",
+            MqttConnectionStatus.CONNECTED: "已连接",
+            MqttConnectionStatus.FAILED: "连接失败",
+        }.get(status, "未知")
+        dot.setToolTip(f"MQTT状态：{tip}")
+
+    def show_current_tab_menu(self) -> None:
+        """弹出全部页签列表（含 MQTT 状态），点击切换；限制在主窗口内。"""
+        pill = getattr(self, "current_tab_pill", None)
+        if pill is None or not pill.isVisible():
+            return
+        tm = self.tab_manager
+        if tm is None:
+            return
+
+        from components.collapsed_tab_switch_menu import (
+            build_collapsed_tab_switch_menu,
+            hide_hover_tooltips,
+        )
+        from utils.mqtt import global_mqtt_manager
+
+        hide_hover_tooltips()
+        pill.setToolTip("")
+
+        pages = list(getattr(tm, "tab_pages", None) or [])
+        active = int(getattr(tm, "active_tab_index", -1))
+
+        def _switch(i: int) -> None:
+            click = getattr(tm, "on_tab_clicked", None)
+            if callable(click):
+                click(i)
+
+        def _status(title: str):
+            return global_mqtt_manager.get_status(title)
+
+        menu = build_collapsed_tab_switch_menu(
+            pill,
+            pages=pages,
+            active_index=active,
+            on_switch=_switch,
+            get_status=_status,
+        )
+        # 锚定在胶囊下方，并向左对齐胶囊；宽度不足时 clamp 回窗口内
+        pos = pill.mapToGlobal(pill.rect().bottomLeft())
+        clamp_host = self.main_window or pill.window()
+        menu.show_at(pos, clamp_to=clamp_host, restyle=False)
+
     def setup_callbacks(self):
         """设置回调函数"""
         # 设置设备卡片点击回调
@@ -169,6 +407,18 @@ class LeftContainerManager:
         if self.file_list_manager and self.file_list_manager.get_file_card_list():
             file_card_list = self.file_list_manager.get_file_card_list()
             file_card_list.files_updated.connect(self.update_file_count_indicator)
+
+        tm = self.tab_manager
+        if tm is not None and hasattr(tm, "tab_changed"):
+            try:
+                tm.tab_changed.connect(self._on_tab_changed_refresh_pill)
+            except Exception:
+                pass
+
+    def _on_tab_changed_refresh_pill(self, _title: str = "") -> None:
+        pill = getattr(self, "current_tab_pill", None)
+        if pill is not None and pill.isVisible():
+            self.refresh_current_tab_pill()
 
     def mark_window_shown(self):
         """主窗口首次显示后触发：允许在首屏之后加载文件列表。"""
@@ -288,15 +538,60 @@ class LeftContainerManager:
             self.update_file_count_indicator()
 
     def add_settings_button(self, button):
-        """添加设置按钮到设置按钮容器"""
-        # 添加5px间距
-        spacer = QWidget(self.settings_button_container)
+        """添加设置按钮到展开态动作区（settings_actions_host）。"""
+        host = getattr(self, "settings_actions_host", None) or self.settings_button_container
+        layout = host.layout()
+        spacer = QWidget(host)
         spacer.setFixedWidth(5)
         spacer.setStyleSheet("background: transparent;")
-        self.settings_button_container.layout().addWidget(spacer)
-        
-        # 添加按钮
-        self.settings_button_container.layout().addWidget(button)
+        layout.addWidget(spacer)
+        layout.addWidget(button)
+        self._settings_button_spacers[button] = spacer
+
+    def detach_settings_button(self, button) -> None:
+        """从动作区移除按钮及其前导间距（不销毁）。"""
+        host = getattr(self, "settings_actions_host", None)
+        layout = host.layout() if host is not None else None
+        if layout is None or button is None:
+            return
+        spacer = self._settings_button_spacers.pop(button, None)
+        idx = layout.indexOf(button)
+        if idx >= 0:
+            layout.takeAt(idx)
+        if spacer is not None:
+            sidx = layout.indexOf(spacer)
+            if sidx >= 0:
+                layout.takeAt(sidx)
+            spacer.setParent(None)
+            spacer.deleteLater()
+
+    def attach_settings_button_before(self, button, before_button) -> None:
+        """将按钮（带 5px 间距）插回动作区，置于 before_button 之前。"""
+        host = getattr(self, "settings_actions_host", None)
+        layout = host.layout() if host is not None else None
+        if layout is None or button is None:
+            return
+        if layout.indexOf(button) >= 0 or button in self._settings_button_spacers:
+            self.detach_settings_button(button)
+
+        insert_at = layout.count()
+        if before_button is not None:
+            spacer_before = self._settings_button_spacers.get(before_button)
+            if spacer_before is not None:
+                sidx = layout.indexOf(spacer_before)
+                if sidx >= 0:
+                    insert_at = sidx
+            else:
+                bidx = layout.indexOf(before_button)
+                if bidx >= 0:
+                    insert_at = bidx
+
+        spacer = QWidget(host)
+        spacer.setFixedWidth(5)
+        spacer.setStyleSheet("background: transparent;")
+        layout.insertWidget(insert_at, spacer)
+        layout.insertWidget(insert_at + 1, button)
+        self._settings_button_spacers[button] = spacer
     
     def get_left_container(self):
         """获取左侧容器"""
@@ -304,7 +599,11 @@ class LeftContainerManager:
 
     def apply_theme(self) -> None:
         from utils.style_manager import global_style_manager
-        from utils.theme_styles import xtools_brand_chip_stylesheet, xtools_workspace_brand_html
+        from utils.theme_styles import (
+            collapsed_tab_pill_stylesheet,
+            xtools_brand_chip_stylesheet,
+            xtools_workspace_brand_html,
+        )
 
         if self.left_container is not None:
             self.left_container.setStyleSheet(
@@ -314,9 +613,11 @@ class LeftContainerManager:
         if label is not None:
             label.setText(xtools_workspace_brand_html("mqtt"))
             label.setStyleSheet(xtools_brand_chip_stylesheet())
-        icon = getattr(self, "update_log_icon", None)
-        if icon is not None:
-            icon.apply_theme()
+        pill = getattr(self, "current_tab_pill", None)
+        if pill is not None:
+            pill.setStyleSheet(collapsed_tab_pill_stylesheet())
+            if pill.isVisible():
+                self.refresh_current_tab_pill()
         for widget in (
             self.file_list_container,
             self.file_card_list,
@@ -337,17 +638,28 @@ class LeftContainerManager:
         if self.file_card_list:
             self.file_card_list.filter_files(search_text)
     
+    def _on_xtools_label_mouse_press(self, event):
+        """品牌芯片点击：左键切换更新日志。"""
+        try:
+            if event is not None and event.button() == Qt.MouseButton.LeftButton:
+                self.on_update_log_clicked()
+                event.accept()
+                return
+        except Exception as e:
+            global_logger.debug(f"品牌芯片点击处理失败: {e}")
+        try:
+            QLabel.mousePressEvent(self.xtools_label, event)
+        except Exception:
+            pass
+
     def on_update_log_clicked(self):
-        """更新日志按钮点击事件，切换更新日志的显示/隐藏"""
-        # 检查当前更新日志是否显示
+        """切换更新日志弹窗（由 X.tools 品牌芯片触发；状态由 UpdateLogManager 维护）。"""
+        if self.update_log_manager is None:
+            return
         if self.update_log_manager.is_update_log_showing:
-            # 隐藏更新日志
             self.update_log_manager.hide_update_log()
         else:
-            # 显示更新日志
             self.update_log_manager.show_update_log()
-        # 切换显示状态
-        self.update_log_manager.is_update_log_showing = not self.update_log_manager.is_update_log_showing
 
     def _cleanup_manager(self, attr: str, label: str) -> None:
         manager = getattr(self, attr, None)

@@ -1,5 +1,51 @@
 from datetime import datetime
 
+
+def format_timestamp(
+    timestamp,
+    *,
+    empty: str = "",
+    zero: str | None = None,
+    assume_ms: bool | None = None,
+    on_error: str = "empty",
+    with_ms: bool = False,
+) -> str:
+    """将时间戳格式化为 ``%m-%d %H:%M:%S``（可选毫秒）。
+
+    Args:
+        timestamp: 秒或毫秒时间戳（或可转 float 的字符串）
+        empty: 空/无法解析时的默认返回（表列常用 ``''``）
+        zero: ``ts == 0`` 时的显示；``None`` 表示走 ``empty``（对话框常用 ``'-'``）
+        assume_ms: ``True`` 始终按毫秒；``False`` 始终按秒；``None`` 用 ``>10**12`` 启发式
+        on_error: 格式化失败时 ``\"empty\"`` 返回 empty，``\"str\"`` 返回 ``str(timestamp)``
+        with_ms: ``True`` 时追加毫秒，形如 ``07-24 17:30:00.123``
+    """
+    if timestamp is None or timestamp is False:
+        return empty
+    if isinstance(timestamp, str) and not timestamp.strip():
+        return empty
+
+    try:
+        ts = float(timestamp.strip()) if isinstance(timestamp, str) else float(timestamp)
+    except Exception:
+        return str(timestamp) if on_error == "str" else empty
+
+    if ts == 0:
+        return empty if zero is None else zero
+
+    try:
+        if assume_ms is True:
+            ts = ts / 1000.0
+        elif assume_ms is None and ts > 10**12:
+            ts = ts / 1000.0
+        dt = datetime.fromtimestamp(ts)
+        if with_ms:
+            return dt.strftime("%m-%d %H:%M:%S.") + f"{int(dt.microsecond / 1000):03d}"
+        return dt.strftime("%m-%d %H:%M:%S")
+    except Exception:
+        return str(timestamp) if on_error == "str" else empty
+
+
 class DataFormatter:
     """通用数据格式化器，提供各种数据格式转换功能"""
     
@@ -15,34 +61,15 @@ class DataFormatter:
         self.reverse_event_type_mapping = {
             "Info": "信息",
             "Alert": "告警",
-            "Error": "故障"
+            "Error": "故障",
+            "ALARM": "告警",
+            "FAULT": "故障",
+            "INFO": "信息",
         }
     
     def format_timestamp(self, timestamp):
-        """将时间戳转换为年月日时分秒格式
-        
-        参数:
-        timestamp: 时间戳
-        
-        返回:
-        str: 格式化后的时间字符串
-        """
-        if not timestamp:
-            return ''
-        
-        try:
-            if isinstance(timestamp, str):
-                ts = float(timestamp.strip())
-            else:
-                ts = float(timestamp)
-            # 处理毫秒时间戳
-            if ts > 10**12:
-                ts = ts / 1000.0
-            
-            dt = datetime.fromtimestamp(ts)
-            return dt.strftime('%m-%d %H:%M:%S')
-        except Exception:
-            return ''
+        """将时间戳转换为年月日时分秒格式（委托模块级 canonical）。"""
+        return format_timestamp(timestamp)
     
     def get_display_text(self, mapped_value):
         """从映射值解析出前端显示文本

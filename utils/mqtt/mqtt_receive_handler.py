@@ -27,6 +27,7 @@ class MqttReceiveHandler(QObject):
     
     # 文件列表更新信号
     file_list_updated = pyqtSignal(str, bool, bool)  # client_id, force_reload, incremental
+    devices_created = pyqtSignal(str, list, object)  # client_id, card_tuples, job_id
     # opt=3：按 devKey 在左栏高亮设备卡片（排队到 GUI 线程）
     opt3_device_card_highlight = pyqtSignal(str, str)  # tab_title, dev_key
 
@@ -45,6 +46,7 @@ class MqttReceiveHandler(QObject):
         self.response_handler = MqttResponseHandler()
         # 连接EdgeSync处理器的信号
         self.edge_sync_handler.file_list_updated.connect(self.file_list_updated)
+        self.edge_sync_handler.devices_created.connect(self.devices_created)
         # MQTT客户端引用
         self.client = None
         # 日志节流机制
@@ -95,6 +97,18 @@ class MqttReceiveHandler(QObject):
                 except Exception as inparams_e:
                     global_logger.error(
                         f"处理opt=3 inParams失败: {inparams_e}", exc_info=True
+                    )
+                try:
+                    self._store_opt3_service_inparams(message, client_id)
+                except Exception as store_e:
+                    global_logger.error(
+                        f"存储opt=3服务入参失败: {store_e}", exc_info=True
+                    )
+                try:
+                    self._store_opt3_service_outparams(message, client_id)
+                except Exception as out_e:
+                    global_logger.error(
+                        f"存储opt=3服务出参失败: {out_e}", exc_info=True
                     )
                 try:
                     self._handle_opt3_service_query(message, client_id, topic)
@@ -468,7 +482,15 @@ class MqttReceiveHandler(QObject):
                     response_service = targets[0][1]
                 response = self._build_opt3_response(message, response_service, response_devs)
 
-                # 11. 发布响应
+                # 11. 本机应答中的 outParams 写入 service 分区（入站报文通常无 outParams）
+                try:
+                    self._store_opt3_service_outparams(response, client_id)
+                except Exception as out_store_e:
+                    global_logger.error(
+                        f"存储opt=3应答出参失败: {out_store_e}", exc_info=True
+                    )
+
+                # 12. 发布响应
                 if self.client and response:
                     self._publish_opt3_response(response)
 
@@ -797,6 +819,263 @@ class MqttReceiveHandler(QObject):
 
         except Exception as e:
             global_logger.error(f"处理opt=3 inParams失败: {e}", exc_info=True)
+
+    def _resolve_opt3_service_id(self, message, target_obj=None) -> str:
+        """解析 opt=3 服务 identifier：data.service 优先，其次目标上的 service。"""
+        data = message.get("data", {}) if isinstance(message, dict) else {}
+        if not isinstance(data, dict):
+            return ""
+        base = str(data.get("service", "") or "").strip()
+        if base:
+            return base
+        if isinstance(target_obj, dict):
+            return str(target_obj.get("service", "") or "").strip()
+        return ""
+
+    def _device_has_service(self, device_file_path, service_id: str) -> bool:
+        sid = str(service_id or "").strip()
+        if not sid or not device_file_path:
+            return False
+        for svc in self._read_services_data(device_file_path) or []:
+            if not isinstance(svc, dict):
+                continue
+            if str(svc.get("identifier", "") or "").strip() == sid:
+                return True
+        return False
+
+    def _store_opt3_service_inparams_for_target(
+        self, message, client_id, dev_key, in_params, service_id, *, is_gateway=False
+    ):
+        """将单个设备的 inParams 写入 publish.db（data_type=service）。"""
+        dk = str(dev_key or "").strip()
+        sid = str(service_id or "").strip()
+        if not dk or not sid or not isinstance(in_params, list) or not in_params:
+            return
+
+        device_file_path = self._find_device_file_by_devkey(dk, client_id)
+        if not device_file_path:
+            global_logger.debug(
+                f"[opt=3-service-store] 未找到设备文件: {dk}"
+            )
+            return
+
+        if not self._device_has_service(device_file_path, sid):
+            global_logger.debug(
+                f"[opt=3-service-store] 设备无服务 identifier={sid}: {dk}"
+            )
+            return
+
+        tab_title = str(self.tab_title or "").strip()
+        if not tab_title:
+            tab_title = os.path.basename(os.path.dirname(device_file_path))
+        file_name = os.path.basename(device_file_path)
+        if not tab_title or not file_name:
+            return
+
+        filtered = {
+            "msgId": message.get("msgId") if isinstance(message, dict) else None,
+            "ts": message.get("ts") if isinstance(message, dict) else None,
+            "opt": 3,
+            "ver": message.get("ver") if isinstance(message, dict) else None,
+            "data": {
+                "service": sid,
+                "devs": None,
+                "gateway": None,
+            },
+        }
+        target = {"devKey": dk, "inParams": in_params}
+        if is_gateway:
+            filtered["data"]["gateway"] = target
+        else:
+            filtered["data"]["devs"] = [target]
+
+        try:
+            from utils.db_manager import global_db_manager
+
+            global_db_manager.store_mqtt_message(tab_title, file_name, filtered)
+            global_logger.debug(
+                f"[opt=3-service-store] 已写入 service={sid} device={dk} "
+                f"inParams={len(in_params)} -> {tab_title}/{file_name}"
+            )
+        except Exception as e:
+            global_logger.error(
+                f"[opt=3-service-store] 写入失败 device={dk}: {e}",
+                exc_info=True,
+            )
+
+    def _store_opt3_service_inparams(self, message, client_id):
+        """订阅 opt=3：按设备匹配服务后，将 inParams 写入 data_type=service 分区。"""
+        try:
+            data = message.get("data", {}) if isinstance(message, dict) else {}
+            if not isinstance(data, dict):
+                return
+
+            base_service = self._resolve_opt3_service_id(message)
+            devs = data.get("devs")
+            if devs is None:
+                devs = []
+            if not isinstance(devs, list):
+                devs = []
+
+            gateway = data.get("gateway")
+            if gateway is not None and not isinstance(gateway, dict):
+                gateway = None
+
+            for dev in devs:
+                if not isinstance(dev, dict):
+                    continue
+                in_params = dev.get("inParams")
+                if not isinstance(in_params, list) or not in_params:
+                    continue
+                sid = self._resolve_opt3_service_id(message, dev) or base_service
+                self._store_opt3_service_inparams_for_target(
+                    message,
+                    client_id,
+                    dev.get("devKey", ""),
+                    in_params,
+                    sid,
+                    is_gateway=False,
+                )
+
+            if gateway:
+                in_params = gateway.get("inParams")
+                if isinstance(in_params, list) and in_params:
+                    sid = self._resolve_opt3_service_id(message, gateway) or base_service
+                    self._store_opt3_service_inparams_for_target(
+                        message,
+                        client_id,
+                        gateway.get("devKey", ""),
+                        in_params,
+                        sid,
+                        is_gateway=True,
+                    )
+        except Exception as e:
+            global_logger.error(f"存储opt=3服务入参失败: {e}", exc_info=True)
+
+    @staticmethod
+    def _opt3_result_code_ok(target_obj) -> bool:
+        """resultCode 缺失视为成功；存在且非 0 则失败。"""
+        if not isinstance(target_obj, dict):
+            return False
+        if "resultCode" not in target_obj:
+            return True
+        try:
+            return int(target_obj.get("resultCode")) == 0
+        except (TypeError, ValueError):
+            return False
+
+    def _store_opt3_service_outparams_for_target(
+        self, message, client_id, dev_key, out_params, service_id, *, is_gateway=False
+    ):
+        """将单个设备的 outParams 写入 publish.db（data_type=service）。"""
+        dk = str(dev_key or "").strip()
+        sid = str(service_id or "").strip()
+        if not dk or not sid or not isinstance(out_params, list) or not out_params:
+            return
+
+        device_file_path = self._find_device_file_by_devkey(dk, client_id)
+        if not device_file_path:
+            global_logger.debug(
+                f"[opt=3-service-out-store] 未找到设备文件: {dk}"
+            )
+            return
+
+        if not self._device_has_service(device_file_path, sid):
+            global_logger.debug(
+                f"[opt=3-service-out-store] 设备无服务 identifier={sid}: {dk}"
+            )
+            return
+
+        tab_title = str(self.tab_title or "").strip()
+        if not tab_title:
+            tab_title = os.path.basename(os.path.dirname(device_file_path))
+        file_name = os.path.basename(device_file_path)
+        if not tab_title or not file_name:
+            return
+
+        filtered = {
+            "msgId": message.get("msgId") if isinstance(message, dict) else None,
+            "ts": message.get("ts") if isinstance(message, dict) else None,
+            "opt": 3,
+            "ver": message.get("ver") if isinstance(message, dict) else None,
+            "data": {
+                "service": sid,
+                "devs": None,
+                "gateway": None,
+            },
+        }
+        target = {"devKey": dk, "outParams": out_params, "resultCode": 0}
+        if is_gateway:
+            filtered["data"]["gateway"] = target
+        else:
+            filtered["data"]["devs"] = [target]
+
+        try:
+            from utils.db_manager import global_db_manager
+
+            global_db_manager.store_mqtt_message(tab_title, file_name, filtered)
+            global_logger.debug(
+                f"[opt=3-service-out-store] 已写入 service={sid} device={dk} "
+                f"outParams={len(out_params)} -> {tab_title}/{file_name}"
+            )
+        except Exception as e:
+            global_logger.error(
+                f"[opt=3-service-out-store] 写入失败 device={dk}: {e}",
+                exc_info=True,
+            )
+
+    def _store_opt3_service_outparams(self, message, client_id):
+        """订阅 opt=3：按设备匹配服务后，将 outParams 写入 data_type=service 分区。"""
+        try:
+            data = message.get("data", {}) if isinstance(message, dict) else {}
+            if not isinstance(data, dict):
+                return
+
+            base_service = self._resolve_opt3_service_id(message)
+            devs = data.get("devs")
+            if devs is None:
+                devs = []
+            if not isinstance(devs, list):
+                devs = []
+
+            gateway = data.get("gateway")
+            if gateway is not None and not isinstance(gateway, dict):
+                gateway = None
+
+            for dev in devs:
+                if not isinstance(dev, dict):
+                    continue
+                if not self._opt3_result_code_ok(dev):
+                    continue
+                out_params = dev.get("outParams")
+                if not isinstance(out_params, list) or not out_params:
+                    continue
+                sid = self._resolve_opt3_service_id(message, dev) or base_service
+                self._store_opt3_service_outparams_for_target(
+                    message,
+                    client_id,
+                    dev.get("devKey", ""),
+                    out_params,
+                    sid,
+                    is_gateway=False,
+                )
+
+            if gateway:
+                if not self._opt3_result_code_ok(gateway):
+                    return
+                out_params = gateway.get("outParams")
+                if isinstance(out_params, list) and out_params:
+                    sid = self._resolve_opt3_service_id(message, gateway) or base_service
+                    self._store_opt3_service_outparams_for_target(
+                        message,
+                        client_id,
+                        gateway.get("devKey", ""),
+                        out_params,
+                        sid,
+                        is_gateway=True,
+                    )
+        except Exception as e:
+            global_logger.error(f"存储opt=3服务出参失败: {e}", exc_info=True)
 
     def _read_points_data(self, device_file_path):
         """

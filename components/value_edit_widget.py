@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import QFont, QFontMetrics, QResizeEvent
 from PyQt6.QtCore import QSize, QTimer, Qt, QEvent, pyqtSignal
 from components.trimmed_line_edit import TrimmedLineEdit
-from utils.path_manager import global_path_manager
 from utils.qt_font_utils import ensure_positive_point_size
 from components.common.edit_widget_styles import (
     EDIT_CELL_WIDGET_HEIGHT_PX,
@@ -215,7 +214,9 @@ class ValueEditWidget(QWidget):
         self.value_type_combo.setMinimumWidth(0)
 
         try:
-            path = global_path_manager.get_icon_path("down_arrow.svg").replace("\\", "/")
+            from utils.surface_styles import combo_down_arrow_path
+
+            path = combo_down_arrow_path()
         except Exception:
             path = ""
         self._arrow_rule = self._arrow_stylesheet_rule(path)
@@ -369,6 +370,12 @@ class ValueEditWidget(QWidget):
         )
 
     def apply_theme(self) -> None:
+        try:
+            from utils.surface_styles import combo_down_arrow_path
+
+            self._arrow_rule = self._arrow_stylesheet_rule(combo_down_arrow_path())
+        except Exception:
+            pass
         self._apply_styles()
         self._repolish_root()
 

@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>前端性能测试报告</title>
+<style>
+  :root {
+    --bg: #0f1420;
+    --panel: #182130;
+    --panel-2: #1f2a3c;
+    --border: #2a3648;
+    --text: #e6edf5;
+    --muted: #8b9bb0;
+    --good: #0cce6b;
+    --ni: #ffa400;
+    --poor: #ff4e42;
+    --accent: #4c8dff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  .container { max-width: 1120px; margin: 0 auto; padding: 32px 24px 80px; }
+  header.top {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 16px; margin-bottom: 28px;
+  }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 10px 20px; border-radius: 999px; font-weight: 700; font-size: 15px;
+  }
+  .badge.pass { background: rgba(12,206,107,.15); color: var(--good); border: 1px solid rgba(12,206,107,.4); }
+  .badge.fail { background: rgba(255,78,66,.15); color: var(--poor); border: 1px solid rgba(255,78,66,.4); }
+  .grid { display: grid; gap: 20px; }
+  .cols-2 { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 20px 22px;
+  }
+  .card h3 { margin: 0 0 16px; font-size: 15px; color: var(--text); font-weight: 600; }
+  .result-block { margin-top: 32px; }
+  .result-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px;
+  }
+  .result-head .url { font-weight: 600; word-break: break-all; }
+  .chip {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  td.val { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .status-tag {
+    display: inline-block; padding: 2px 10px; border-radius: 6px; font-size: 12px; font-weight: 700;
+  }
+  .status-good { background: rgba(12,206,107,.16); color: var(--good); }
+  .status-ni { background: rgba(255,164,0,.16); color: var(--ni); }
+  .status-poor { background: rgba(255,78,66,.16); color: var(--poor); }
+  .status-na { background: rgba(139,155,176,.16); color: var(--muted); }
+  .metrics-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .metric-mini { background: var(--panel-2); border-radius: 10px; padding: 12px 14px; }
+  .metric-mini .k { font-size: 12px; color: var(--muted); }
+  .metric-mini .v { font-size: 18px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .chart-wrap { position: relative; height: 300px; }
+  .score-wrap { position: relative; height: 180px; display:flex; align-items:center; justify-content:center; }
+  .score-center { position: absolute; text-align: center; }
+  .score-center .num { font-size: 34px; font-weight: 800; }
+  .score-center .lbl { font-size: 12px; color: var(--muted); }
+  ul.opps { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+  ul.opps li { margin-bottom: 6px; }
+  ul.opps b { color: var(--text); }
+  a.link { color: var(--accent); text-decoration: none; font-size: 13px; }
+  a.link:hover { text-decoration: underline; }
+  .links { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 14px; }
+  footer { margin-top: 48px; text-align: center; color: var(--muted); font-size: 12px; }
+  .legend { display:flex; gap:16px; font-size:12px; color:var(--muted); margin-top:10px; flex-wrap:wrap;}
+  .legend span{display:inline-flex;align-items:center;gap:6px;}
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block;}
+</style>
+</head>
+<body>
+<div class="container">
+  <header class="top">
+    <div>
+      <h1>前端页面性能测试报告</h1>
+      <div class="sub" id="meta-sub"></div>
+    </div>
+    <div id="overall-badge"></div>
+  </header>
+
+  <div id="results-root"></div>
+
+  <footer>
+    由 frontend-perf-tester 生成 · 基于 Playwright + Lighthouse + web-vitals · Core Web Vitals 标准 (INP 已取代 FID)
+  </footer>
+</div>
+
+<script>/*__CHARTJS__*/</script>
+<script>
+  const REPORT = /*__DATA__*/{};
+  const COLORS = { good: '#0cce6b', ni: '#ffa400', poor: '#ff4e42', na: '#8b9bb0', accent: '#4c8dff', grid: '#2a3648', text: '#8b9bb0' };
+  Chart.defaults.color = COLORS.text;
+  Chart.defaults.borderColor = COLORS.grid;
+  Chart.defaults.font.family = "-apple-system, 'PingFang SC', sans-serif";
+
+  // HTML 转义：所有动态字符串经此处理后再拼入 innerHTML，防止 XSS
+  const esc = (s) => (s == null ? '' : String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;'));
+
+  const fmt = (v, unit) => v == null ? '—' : (unit === '' ? (v === 0 ? '0' : v.toFixed(3)) : v.toFixed(2) + unit);
+  const statusText = { good: '良好', ni: '需改进', poor: '较差', na: '无数据' };
+
+  function el(tag, cls, html) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (html != null) e.innerHTML = html;
+    return e;
+  }
+
+  // 头部 meta 与总徽章
+  document.getElementById('meta-sub').textContent =
+    `生成时间 ${REPORT.meta.generatedAt} · Node ${REPORT.meta.nodeVersion} · 共 ${REPORT.results.length} 组测试`;
+  const ob = document.getElementById('overall-badge');
+  ob.innerHTML = REPORT.overallPassed
+    ? '<span class="badge pass">✓ 整体通过 (PASS)</span>'
+    : '<span class="badge fail">✕ 未达标 (FAIL)</span>';
+
+  const root = document.getElementById('results-root');
+  const METRIC_ORDER = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB', 'TBT', 'SI'];
+
+  REPORT.results.forEach((r, idx) => {
+    const block = el('div', 'result-block');
+
+    // 标题行
+    const head = el('div', 'result-head');
+    head.appendChild(el('span', 'url', esc(r.url)));
+    head.appendChild(el('span', 'chip', '网络: ' + esc(r.networkLabel)));
+    head.appendChild(el('span', 'chip', '设备: ' + (r.formFactor === 'mobile' ? '移动端' : '桌面端')));
+    head.appendChild(el('span', 'chip', '取样: ' + r.runs + ' 次均值'));
+    head.appendChild(el('span', 'chip ' + (r.passed ? '' : ''),
+      (r.passed ? '✓ 通过' : '✕ 未达标')));
+    block.appendChild(head);
+
+    // 第一排：评分环 + 雷达图
+    const row1 = el('div', 'grid cols-2');
+
+    // Lighthouse 评分卡
+    const scoreCard = el('div', 'card');
+    scoreCard.appendChild(el('h3', null, 'Lighthouse 性能评分'));
+    const scoreWrap = el('div', 'score-wrap');
+    const scoreCanvas = el('canvas');
+    scoreCanvas.id = 'score-' + idx;
+    scoreWrap.appendChild(scoreCanvas);
+    const score = r.lighthouse && r.lighthouse.performanceScore != null
+      ? Math.round(r.lighthouse.performanceScore * 100) : null;
+    const scoreColor = score == null ? COLORS.na : (score >= 90 ? COLORS.good : score >= 50 ? COLORS.ni : COLORS.poor);
+    scoreWrap.appendChild(el('div', 'score-center',
+      `<div class="num" style="color:${scoreColor}">${score == null ? '—' : score}</div><div class="lbl">满分 100</div>`));
+    scoreCard.appendChild(scoreWrap);
+    row1.appendChild(scoreCard);
+
+    // 雷达图（各指标归一化到 0-100，越高越好）
+    const radarCard = el('div', 'card');
+    radarCard.appendChild(el('h3', null, 'Core Web Vitals 健康度雷达'));
+    const radarWrap = el('div', 'chart-wrap');
+    const radarCanvas = el('canvas');
+    radarCanvas.id = 'radar-' + idx;
+    radarWrap.appendChild(radarCanvas);
+    radarCard.appendChild(radarWrap);
+    row1.appendChild(radarCard);
+    block.appendChild(row1);
+
+    // 第二排：柱状图（实测 vs 阈值）
+    const barCard = el('div', 'card');
+    barCard.style.marginTop = '20px';
+    barCard.appendChild(el('h3', null, '各指标实测值 vs 阈值 (时间类，单位秒)'));
+    const barWrap = el('div', 'chart-wrap');
+    const barCanvas = el('canvas');
+    barCanvas.id = 'bar-' + idx;
+    barWrap.appendChild(barCanvas);
+    barCard.appendChild(barWrap);
+    barCard.appendChild(el('div', 'legend',
+      `<span><i class="dot" style="background:${COLORS.good}"></i>良好</span>
+       <span><i class="dot" style="background:${COLORS.ni}"></i>需改进</span>
+       <span><i class="dot" style="background:${COLORS.poor}"></i>较差</span>`));
+    block.appendChild(barCard);
+
+    // 第三排：明细表格
+    const tableCard = el('div', 'card');
+    tableCard.style.marginTop = '20px';
+    tableCard.appendChild(el('h3', null, 'Core Web Vitals 指标明细'));
+    let rows = '';
+    METRIC_ORDER.forEach((k) => {
+      const m = r.webVitals[k];
+      if (!m) return;
+      const goodTxt = m.unit === '' ? m.good : m.good + m.unit;
+      const poorTxt = m.unit === '' ? m.poor : m.poor + m.unit;
+      rows += `<tr>
+        <td>${esc(m.label)}${m.core ? ' <span style="color:var(--accent)">●</span>' : ''}</td>
+        <td class="val">${fmt(m.value, m.unit)}</td>
+        <td>≤ ${goodTxt}</td>
+        <td>> ${poorTxt}</td>
+        <td><span class="status-tag status-${m.status}">${statusText[m.status]}</span></td>
+      </tr>`;
+    });
+    const table = el('table', null,
+      `<thead><tr><th>指标</th><th>实测值</th><th>良好阈值</th><th>较差阈值</th><th>评级</th></tr></thead><tbody>${rows}</tbody>`);
+    tableCard.appendChild(table);
+    tableCard.appendChild(el('div', 'sub', '<span style="color:var(--accent)">●</span> 标记为 Core Web Vitals 核心指标（参与整体达标判定）'));
+    block.appendChild(tableCard);
+
+    // 第四排：CDP 深度指标 + Lighthouse 机会
+    const row3 = el('div', 'grid cols-2');
+    row3.style.marginTop = '20px';
+
+    const cdpCard = el('div', 'card');
+    cdpCard.appendChild(el('h3', null, 'CDP 运行时深度指标'));
+    const cdp = r.cdpMetrics || {};
+    const cdpItems = [
+      ['DOM 节点数', cdp.Nodes, ''],
+      ['布局次数', cdp.LayoutCount, ''],
+      ['样式重算次数', cdp.RecalcStyleCount, ''],
+      ['脚本执行', cdp.ScriptDuration, 's'],
+      ['布局耗时', cdp.LayoutDuration, 's'],
+      ['任务总耗时', cdp.TaskDuration, 's'],
+      ['JS 堆内存', cdp.JSHeapUsedSize != null ? (cdp.JSHeapUsedSize / 1048576) : null, 'MB'],
+      ['事件监听器', cdp.JSEventListeners, ''],
+    ];
+    const cardsWrap = el('div', 'metrics-cards');
+    cdpItems.forEach(([k, v, u]) => {
+      let vt = '—';
+      if (v != null) vt = (u === 's' ? v.toFixed(3) + 's' : u === 'MB' ? v.toFixed(1) + 'MB' : Math.round(v));
+      cardsWrap.appendChild(el('div', 'metric-mini', `<div class="k">${k}</div><div class="v">${vt}</div>`));
+    });
+    cdpCard.appendChild(cardsWrap);
+    row3.appendChild(cdpCard);
+
+    const oppCard = el('div', 'card');
+    oppCard.appendChild(el('h3', null, 'Lighthouse 优化机会 (Top 5)'));
+    const opps = (r.lighthouse && r.lighthouse.opportunities) || [];
+    if (opps.length) {
+      let lis = '';
+      opps.forEach((o) => {
+        lis += `<li><b>${esc(o.title)}</b> — 预计可节省 ${(o.savingsMs / 1000).toFixed(2)}s ${o.displayValue ? '(' + esc(o.displayValue) + ')' : ''}</li>`;
+      });
+      oppCard.appendChild(el('ul', 'opps', lis));
+    } else {
+      oppCard.appendChild(el('div', 'sub', '未发现显著优化机会，表现良好 👍'));
+    }
+    // 报告链接
+    const links = el('div', 'links');
+    if (r.lighthouseReport) links.appendChild(el('a', 'link', '📄 打开 Lighthouse 原生报告')).setAttribute('href', r.lighthouseReport);
+    if (r.traceFile) links.appendChild(el('a', 'link', '🔬 下载 Trace (可拖入 DevTools)')).setAttribute('href', r.traceFile);
+    oppCard.appendChild(links);
+    row3.appendChild(oppCard);
+    block.appendChild(row3);
+
+    root.appendChild(block);
+
+    // ---- 渲染图表 ----
+    // 评分环
+    new Chart(scoreCanvas.getContext('2d'), {
+      type: 'doughnut',
+      data: { datasets: [{ data: [score || 0, 100 - (score || 0)], backgroundColor: [scoreColor, 'rgba(255,255,255,.06)'], borderWidth: 0 }] },
+      options: { cutout: '75%', plugins: { legend: { display: false }, tooltip: { enabled: false } }, responsive: true, maintainAspectRatio: false },
+    });
+
+    // 雷达（归一化：good→100, poor→0，线性映射，超出裁剪）
+    const radarKeys = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB', 'TBT'];
+    const normalize = (m) => {
+      if (!m || m.value == null) return 0;
+      // 越低越好：value<=good => 100; value>=poor => 0
+      const span = m.poor - m.good;
+      if (span <= 0) return 50;
+      let score = 100 * (1 - (m.value - m.good) / span);
+      // 允许优于 good 的情况给到 100，差于 poor 给 0
+      return Math.max(0, Math.min(100, score));
+    };
+    new Chart(radarCanvas.getContext('2d'), {
+      type: 'radar',
+      data: {
+        labels: radarKeys,
+        datasets: [{
+          label: '健康度',
+          data: radarKeys.map((k) => normalize(r.webVitals[k])),
+          backgroundColor: 'rgba(76,141,255,.2)',
+          borderColor: COLORS.accent,
+          pointBackgroundColor: COLORS.accent,
+          borderWidth: 2,
+        }],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        scales: { r: { min: 0, max: 100, ticks: { display: false, stepSize: 25 }, grid: { color: COLORS.grid }, angleLines: { color: COLORS.grid }, pointLabels: { color: COLORS.text, font: { size: 12 } } } },
+        plugins: { legend: { display: false } },
+      },
+    });
+
+    // 柱状图：时间类指标实测值，柱色按状态
+    const barKeys = ['LCP', 'INP', 'FCP', 'TTFB', 'TBT', 'SI'].filter((k) => r.webVitals[k] && r.webVitals[k].value != null);
+    new Chart(barCanvas.getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: barKeys,
+        datasets: [{
+          label: '实测值 (s)',
+          data: barKeys.map((k) => r.webVitals[k].value),
+          backgroundColor: barKeys.map((k) => COLORS[r.webVitals[k].status] || COLORS.na),
+          borderRadius: 6,
+        }],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        scales: { y: { beginAtZero: true, grid: { color: COLORS.grid }, title: { display: true, text: '秒 (s)' } }, x: { grid: { display: false } } },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => ctx.parsed.y.toFixed(3) + ' s' } } },
+      },
+    });
+  });
+</script>
+</body>
+</html>

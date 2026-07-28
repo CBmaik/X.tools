@@ -1,11 +1,14 @@
 """
 应用级圆角悬停提示：替代原生 QToolTip，在 Windows 上保证 border-radius 生效。
 
+配色全局唯一来源：``utils.hover_tooltip_palette.hover_tooltip_palette``
+
 开发者 API：
   - widget.setToolTip(text) — 悬停提示（由 QApplication 级 filter 拦截）
   - objectName 含 HintIcon 的 ? 图标 — 点击同样展示 toolTip
   - install_app_hover_tooltips(app) — 应用级悬停提示
   - show_hover_hint_at(pos, text, duration_ms) — 校验/短时定位提示
+  - show_pointed_tooltip / HoverTooltipController — ALM/BI/小泰显式气泡（同款样式）
 """
 
 from __future__ import annotations
@@ -21,6 +24,9 @@ from PyQt6.QtWidgets import (
     QApplication,
     QSizePolicy,
 )
+
+from utils.hover_tooltip_palette import hover_tooltip_palette
+from utils.tooltip_geometry import clamp_point_to_rect
 
 _HOVER_HIDE_DEBOUNCE_MS = 120
 _HOVER_HIDE_MAX_RETRIES = 5
@@ -42,31 +48,30 @@ _ARROW_BODY_OVERLAP = 1.0
 
 
 def _tooltip_palette() -> tuple[QColor, QColor, str]:
-    from utils.theme_palette import is_app_dark
-
-    if is_app_dark():
-        return (
-            QColor(30, 30, 30, 245),
-            QColor(255, 255, 255, 25),
-            "rgba(255, 255, 255, 0.92)",
-        )
-    return (
-        QColor(255, 255, 255, 250),
-        QColor(0, 0, 0, 20),
-        "rgba(28, 36, 35, 0.92)",
-    )
+    """内部别名，统一走 ``hover_tooltip_palette``。"""
+    return hover_tooltip_palette()
 
 
-def _label_style_sheet() -> str:
-    _, _, text = _tooltip_palette()
+def table_cell_tooltip_palette() -> tuple[QColor, QColor, str]:
+    """向后兼容别名，与 ``hover_tooltip_palette`` 相同。"""
+    return hover_tooltip_palette()
+
+
+def _label_style_sheet_for_text(text_color: str) -> str:
+    font_pt = max(1, int(round(HOVER_TOOLTIP_FONT_PX * 72.0 / 96.0)))
     return f"""
     QLabel {{
-        color: {text};
-        font-size: {HOVER_TOOLTIP_FONT_PX}px;
+        color: {text_color};
+        font-size: {font_pt}pt;
         background: transparent;
         border: none;
     }}
 """
+
+
+def _label_style_sheet() -> str:
+    _, _, text = _tooltip_palette()
+    return _label_style_sheet_for_text(text)
 
 
 class _Placement(str, Enum):
@@ -154,9 +159,10 @@ def _bubble_path(body: QRect, arrow_edge: str | None, tip: float) -> QPainterPat
     return simplified if not simplified.isEmpty() else combined
 
 
-def _paint_bubble(painter: QPainter, path: QPainterPath) -> None:
+def _paint_bubble(painter: QPainter, path: QPainterPath, palette_fn=None) -> None:
     """填充与描边一次完成，圆角连接避免三角与主体之间出现双线。"""
-    bg, border, _ = _tooltip_palette()
+    fn = palette_fn or _tooltip_palette
+    bg, border, _ = fn()
     pen = QPen(border, 1.0)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     pen.setCapStyle(Qt.PenCapStyle.FlatCap)
@@ -174,9 +180,7 @@ def _overflow_pixels(avail: QRect, x: int, y: int, w: int, h: int) -> int:
 
 
 def _clamp_pos(avail: QRect, x: int, y: int, w: int, h: int) -> QPoint:
-    x = min(max(x, avail.left()), max(avail.left(), avail.right() - w))
-    y = min(max(y, avail.top()), max(avail.top(), avail.bottom() - h))
-    return QPoint(x, y)
+    return clamp_point_to_rect(avail, x, y, w, h)
 
 
 def _place_for_side(
@@ -222,6 +226,11 @@ def _smart_place(
     return place, placement, arrow_edge
 
 
+def _looks_like_html(text: str) -> bool:
+    stripped = str(text or "").strip()
+    return stripped.startswith("<") and ("</" in stripped or "/>" in stripped)
+
+
 class _RoundedTooltipPopup(QWidget):
     """单例式圆角提示浮层（智能四向定位 + 箭头）。"""
 
@@ -237,6 +246,8 @@ class _RoundedTooltipPopup(QWidget):
         self._arrow_global_target: QPoint | None = None
         self._arrow_edge: str | None = None
         self._arrow_tip: float = 0.0
+        self._max_content_width_override: int | None = None
+        self._owned_by_controller = False
 
         self._layout = QVBoxLayout(self)
         self._label = QLabel(self)
@@ -254,8 +265,17 @@ class _RoundedTooltipPopup(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide)
         self._timed_hint = False
+        self._palette_fn = hover_tooltip_palette
 
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def set_palette_fn(self, palette_fn) -> None:
+        self._palette_fn = palette_fn or hover_tooltip_palette
+        _, _, text = self._palette_fn()
+        self.setStyleSheet(
+            "#_RoundedTooltipPopup { background: transparent; border: none; }"
+            + _label_style_sheet_for_text(text)
+        )
 
     def _set_content_margins(self, arrow_edge: str | None) -> None:
         ph, pv = HOVER_TOOLTIP_PAD_H, HOVER_TOOLTIP_PAD_V
@@ -372,19 +392,44 @@ class _RoundedTooltipPopup(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        _paint_bubble(painter, self._build_path())
+        _paint_bubble(painter, self._build_path(), getattr(self, '_palette_fn', _tooltip_palette))
         super().paintEvent(event)
 
     def hide(self) -> None:
         self._arrow_global_target = None
         self._arrow_edge = None
         self._timed_hint = False
+        self._max_content_width_override = None
         self._release_popup_size_constraints()
         self._label.setMaximumWidth(HOVER_TOOLTIP_MAX_WIDTH)
-        filt = _app_filter
-        if filt is not None:
-            filt._clear_anchor()
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
+        if not self._owned_by_controller:
+            filt = _app_filter
+            if filt is not None:
+                filt._clear_anchor()
         super().hide()
+
+    def apply_content_options(
+        self,
+        *,
+        max_width: int | None = None,
+        rich_text: bool = False,
+        font_point_size: int | None = None,
+    ) -> None:
+        if max_width is not None:
+            width = max(80, int(max_width))
+            self._max_content_width_override = width
+            self._label.setMaximumWidth(width)
+        else:
+            self._max_content_width_override = None
+            self._label.setMaximumWidth(HOVER_TOOLTIP_MAX_WIDTH)
+        if font_point_size is not None and font_point_size > 0:
+            font = self._label.font()
+            font.setPointSize(int(font_point_size))
+            self._label.setFont(font)
+        self._label.setTextFormat(
+            Qt.TextFormat.RichText if rich_text else Qt.TextFormat.PlainText
+        )
 
     def _resolve_screen(self, anchor: QWidget | None, pos: QPoint | None):
         if anchor is not None and anchor.isVisible():
@@ -405,7 +450,8 @@ class _RoundedTooltipPopup(QWidget):
     def _content_width_cap(self, avail: QRect) -> int:
         margin = HOVER_TOOLTIP_PAD_H * 2 + HOVER_TOOLTIP_ARROW_HEIGHT + 16
         screen_cap = max(avail.width() - margin, HOVER_TOOLTIP_WRAP_MIN_WIDTH)
-        return min(HOVER_TOOLTIP_MAX_WIDTH, screen_cap)
+        base = self._max_content_width_override or HOVER_TOOLTIP_MAX_WIDTH
+        return min(max(80, int(base)), screen_cap)
 
     def _finalize_placement(
         self,
@@ -445,20 +491,33 @@ class _RoundedTooltipPopup(QWidget):
         anchor: QWidget | None = None,
         pos: QPoint | None = None,
         arrow_target: QPoint | None = None,
+        anchor_rect: QRect | None = None,
+        max_width: int | None = None,
+        rich_text: bool = False,
+        font_point_size: int | None = None,
     ) -> None:
         if not (text or "").strip():
             self.hide()
             return
 
+        use_rich = bool(rich_text) or _looks_like_html(text)
+        self.apply_content_options(
+            max_width=max_width,
+            rich_text=use_rich,
+            font_point_size=None,
+        )
         self.setStyleSheet(
             "#_RoundedTooltipPopup { background: transparent; border: none; }"
-            + _label_style_sheet()
+            + _label_style_sheet_for_text(self._palette_fn()[2])
         )
+        if font_point_size is not None and font_point_size > 0:
+            font = self._label.font()
+            font.setPointSize(int(font_point_size))
+            self._label.setFont(font)
         self._label.setText(text)
 
         screen = self._resolve_screen(anchor, pos)
-        if anchor is not None and anchor.isVisible():
-            anchor_rect = self._anchor_rect_from_widget(anchor)
+        if anchor_rect is not None and anchor_rect.isValid():
             target = arrow_target or anchor_rect.center()
             if screen is not None:
                 self._finalize_placement(anchor_rect, target, screen)
@@ -470,6 +529,24 @@ class _RoundedTooltipPopup(QWidget):
                     _place_for_side(
                         _Placement.BOTTOM,
                         anchor_rect,
+                        sz.width(),
+                        sz.height(),
+                    )
+                )
+                self._sync_arrow_tip()
+        elif anchor is not None and anchor.isVisible():
+            widget_rect = self._anchor_rect_from_widget(anchor)
+            target = arrow_target or widget_rect.center()
+            if screen is not None:
+                self._finalize_placement(widget_rect, target, screen)
+            else:
+                sz = self._apply_popup_size("top")
+                self._arrow_edge = "top"
+                self._arrow_global_target = target
+                self.move(
+                    _place_for_side(
+                        _Placement.BOTTOM,
+                        widget_rect,
                         sz.width(),
                         sz.height(),
                     )
@@ -677,6 +754,16 @@ class _AppHoverTooltipFilter(QObject):
         host = _host_with_tooltip(obj)
 
         if et == QEvent.Type.ToolTip:
+            from PyQt6.QtWidgets import QAbstractItemView
+
+            view = obj.parentWidget() if isinstance(obj, QWidget) else None
+            is_item_viewport = (
+                isinstance(obj, QWidget)
+                and isinstance(view, QAbstractItemView)
+                and obj is view.viewport()
+            )
+            if is_item_viewport:
+                return False
             anchor = host or obj
             text = (anchor.toolTip() or "").strip()
             if text:
@@ -787,16 +874,21 @@ class _ScrollableTextTooltipPopup(QWidget):
         self._editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._editor.setTabChangesFocus(False)
+        from utils.qt_font_utils import ensure_positive_point_size
+
         font = self._editor.font()
         font.setFamily("Consolas")
         font.setStyleHint(font.StyleHint.Monospace)
-        font.setPixelSize(HOVER_TOOLTIP_FONT_PX)
-        self._editor.setFont(font)
+        font.setPointSize(max(1, int(round(HOVER_TOOLTIP_FONT_PX * 72.0 / 96.0))))
+        self._editor.setFont(ensure_positive_point_size(font, default_pt=9))
+        from components.scrollbar_helper import install_custom_scrollbars
+
+        install_custom_scrollbars(self._editor)
         layout.addWidget(self._editor)
         self._apply_theme()
 
     def _apply_theme(self) -> None:
-        bg, border, text = _tooltip_palette()
+        bg, border, text = hover_tooltip_palette()
         self._outer.setStyleSheet(
             f"""
             #_ScrollableTextTooltipBody {{
@@ -876,4 +968,392 @@ def dismiss_large_hover_text() -> None:
         _large_popup.hide()
     except RuntimeError:
         pass
+
+
+# ---------------------------------------------------------------------------
+# 可编程三角指向提示（ALM/BI/小泰复用同一圆角样式）
+# ---------------------------------------------------------------------------
+
+try:
+    import shiboken6
+except ImportError:  # pragma: no cover
+    shiboken6 = None  # type: ignore[assignment]
+
+
+def _qt_widget_alive(widget: QWidget | None) -> bool:
+    if widget is None:
+        return False
+    if shiboken6 is not None:
+        try:
+            return bool(shiboken6.isValid(widget))
+        except Exception:
+            pass
+    try:
+        widget.isVisible()
+    except RuntimeError:
+        return False
+    return True
+
+
+class HoverTooltipController:
+    """独立气泡实例控制器（与全局 setToolTip 浮层隔离）。"""
+
+    _FOLLOW_MOVE_THRESHOLD_PX = 3
+
+    def __init__(self) -> None:
+        self._popup: _RoundedTooltipPopup | None = None
+        self._anchor: QWidget | None = None
+        self._anchor_key: tuple | None = None
+        self._follow_cursor = False
+        self._follow_last_target: QPoint | None = None
+        self._last_options: dict = {}
+        self._hide_timer = QTimer()
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+
+    def hide(self) -> None:
+        self._hide_timer.stop()
+        self._follow_cursor = False
+        self._follow_last_target = None
+        self._last_options = {}
+        if self._popup is not None:
+            popup = self._popup
+            self._popup = None
+            self._anchor = None
+            self._anchor_key = None
+            popup.hide()
+            popup.deleteLater()
+
+    def _content_key(self) -> tuple | None:
+        if self._anchor_key is None or len(self._anchor_key) < 2:
+            return None
+        return (self._anchor_key[0], self._anchor_key[1])
+
+    def show(
+        self,
+        text: str,
+        *,
+        anchor_widget: QWidget | None = None,
+        anchor_global_rect: QRect | None = None,
+        target_global: QPoint | None = None,
+        duration_ms: int = 0,
+        max_width: int | None = None,
+        pad_h: int | None = None,
+        pad_v: int | None = None,
+        font_point_size: int | None = None,
+        font_weight=None,
+        force_multiline: bool = False,
+        follow_cursor: bool = False,
+        rich_text: bool = False,
+        min_width: int | None = None,
+    ) -> bool:
+        del pad_h, pad_v, font_weight, force_multiline, min_width
+        msg = str(text or "").strip()
+        if not msg:
+            self.hide()
+            return False
+
+        dismiss_app_hover_tooltip()
+
+        if follow_cursor and target_global is not None:
+            target = target_global
+            content_key = (id(anchor_widget), msg)
+            if (
+                self._popup is not None
+                and self._popup.isVisible()
+                and self._content_key() == content_key
+            ):
+                last_target = self._follow_last_target
+                if (
+                    last_target is not None
+                    and (last_target - target).manhattanLength()
+                    < self._FOLLOW_MOVE_THRESHOLD_PX
+                ):
+                    return True
+                opts = dict(self._last_options)
+                self._popup._present(
+                    msg,
+                    0,
+                    pos=target,
+                    arrow_target=target,
+                    max_width=opts.get("max_width"),
+                    rich_text=bool(opts.get("rich_text")),
+                    font_point_size=opts.get("font_point_size"),
+                )
+                self._follow_last_target = target
+                self._anchor_key = content_key
+                self._follow_cursor = True
+                return True
+            self._follow_cursor = True
+            self._follow_last_target = target
+            key: tuple = content_key
+        elif anchor_global_rect is not None and anchor_global_rect.isValid():
+            self._follow_cursor = False
+            self._follow_last_target = None
+            target = target_global or anchor_global_rect.center()
+            key = (id(anchor_widget), msg, anchor_global_rect.x(), anchor_global_rect.y())
+        elif target_global is not None:
+            self._follow_cursor = False
+            self._follow_last_target = None
+            target = target_global
+            key = (id(anchor_widget), msg, target.x(), target.y())
+        else:
+            self._follow_cursor = False
+            self._follow_last_target = None
+            target = QCursor.pos()
+            key = (id(anchor_widget), msg, target.x(), target.y())
+
+        if (
+            not follow_cursor
+            and self._popup is not None
+            and self._popup.isVisible()
+            and self._anchor_key == key
+        ):
+            return True
+
+        self.hide()
+        if follow_cursor:
+            self._follow_cursor = True
+            self._follow_last_target = target
+
+        popup = _RoundedTooltipPopup()
+        popup._owned_by_controller = True
+        self._last_options = {
+            "max_width": max_width,
+            "rich_text": rich_text,
+            "font_point_size": font_point_size,
+        }
+        # 时长由控制器计时器统一管理，避免与 popup 内部 timer 双重关闭
+        if anchor_global_rect is not None and anchor_global_rect.isValid():
+            popup._present(
+                msg,
+                0,
+                anchor=anchor_widget,
+                anchor_rect=anchor_global_rect,
+                arrow_target=target,
+                max_width=max_width,
+                rich_text=rich_text,
+                font_point_size=font_point_size,
+            )
+        else:
+            live_anchor = (
+                anchor_widget
+                if anchor_widget is not None and anchor_widget.isVisible()
+                else None
+            )
+            popup._present(
+                msg,
+                0,
+                anchor=live_anchor,
+                pos=target,
+                arrow_target=target,
+                max_width=max_width,
+                rich_text=rich_text,
+                font_point_size=font_point_size,
+            )
+        self._popup = popup
+        self._anchor = anchor_widget
+        self._anchor_key = key
+        if duration_ms > 0:
+            self._hide_timer.start(duration_ms)
+        else:
+            self._hide_timer.stop()
+        return True
+
+    def refresh_theme(self) -> None:
+        if self._popup is not None and self._popup.isVisible():
+            _, _, text_css = hover_tooltip_palette()
+            self._popup.setStyleSheet(
+                "#_RoundedTooltipPopup { background: transparent; border: none; }"
+                + _label_style_sheet_for_text(text_css)
+            )
+            self._popup.update()
+
+    def visible(self) -> bool:
+        return self._popup is not None and self._popup.isVisible()
+
+    def anchor_contains_global(self, global_pos: QPoint) -> bool:
+        anchor = self._anchor
+        if not _qt_widget_alive(anchor):
+            if self._popup is not None and self._popup.isVisible():
+                self.hide()
+            return False
+        local = anchor.mapFromGlobal(global_pos)
+        return anchor.rect().contains(local)
+
+    def pointer_on_tooltip_surface(self, global_pos: QPoint) -> bool:
+        if self.popup_contains_global(global_pos):
+            return True
+        return self.anchor_contains_global(global_pos)
+
+    def popup_contains_global(self, global_pos: QPoint) -> bool:
+        popup = self._popup
+        if popup is not None and popup.isVisible():
+            return popup.frameGeometry().contains(global_pos)
+        return False
+
+
+PointedTooltipController = HoverTooltipController
+
+_pointed_compat_controller = HoverTooltipController()
+
+
+def hide_pointed_tooltip() -> None:
+    from PyQt6.QtWidgets import QToolTip
+
+    QToolTip.hideText()
+    dismiss_app_hover_tooltip()
+    _pointed_compat_controller.hide()
+
+
+def hide_pointed_tooltip_if_away() -> None:
+    if not _pointed_compat_controller.visible():
+        return
+    if not _pointed_compat_controller.pointer_on_tooltip_surface(QCursor.pos()):
+        _pointed_compat_controller.hide()
+
+
+def show_pointed_tooltip(
+    text: str,
+    *,
+    anchor_widget: QWidget | None = None,
+    anchor_global_rect: QRect | None = None,
+    target_global: QPoint | None = None,
+    duration_ms: int = 0,
+    max_width: int | None = None,
+    pad_h: int | None = None,
+    pad_v: int | None = None,
+    font_point_size: int | None = None,
+    font_weight=None,
+    force_multiline: bool = False,
+    follow_cursor: bool = False,
+    rich_text: bool = False,
+    min_width: int | None = None,
+) -> bool:
+    return _pointed_compat_controller.show(
+        text,
+        anchor_widget=anchor_widget,
+        anchor_global_rect=anchor_global_rect,
+        target_global=target_global,
+        duration_ms=duration_ms,
+        max_width=max_width,
+        pad_h=pad_h,
+        pad_v=pad_v,
+        font_point_size=font_point_size,
+        font_weight=font_weight,
+        force_multiline=force_multiline,
+        follow_cursor=follow_cursor,
+        rich_text=rich_text,
+        min_width=min_width,
+    )
+
+
+def show_pointed_tooltip_follow(
+    text: str,
+    *,
+    anchor_widget: QWidget | None = None,
+    target_global: QPoint,
+    duration_ms: int = 0,
+) -> bool:
+    return show_pointed_tooltip(
+        text,
+        anchor_widget=anchor_widget,
+        target_global=target_global,
+        duration_ms=duration_ms,
+        follow_cursor=True,
+    )
+
+
+def refresh_pointed_tooltip_theme() -> None:
+    _pointed_compat_controller.refresh_theme()
+
+
+def pointed_tooltip_visible() -> bool:
+    return _pointed_compat_controller.visible()
+
+
+def install_pointed_tooltip_filter(app) -> None:
+    """兼容旧调用：全局悬停已由 install_app_hover_tooltips 覆盖。"""
+    del app
+
+
+_table_cell_popup: _RoundedTooltipPopup | None = None
+
+
+def _table_cell_popup_instance() -> _RoundedTooltipPopup:
+    global _table_cell_popup
+    if _table_cell_popup is None:
+        _table_cell_popup = _RoundedTooltipPopup()
+    return _table_cell_popup
+
+
+def show_table_cell_tooltip(viewport: QWidget, text: str, cell_rect) -> None:
+    """表格单元格省略悬停：反色气泡，锚定于单元格区域。"""
+    if not (text or "").strip():
+        dismiss_table_cell_tooltip()
+        return
+    dismiss_app_hover_tooltip()
+    popup = _table_cell_popup_instance()
+    popup._label.setText(text)
+    tl = viewport.mapToGlobal(cell_rect.topLeft())
+    global_rect = QRect(tl, cell_rect.size())
+    target = global_rect.center()
+    screen = popup._resolve_screen(viewport, target)
+    if screen is not None:
+        popup._finalize_placement(global_rect, target, screen)
+    else:
+        popup._apply_popup_size("top")
+        popup.move(target)
+    popup._timed_hint = False
+    popup._hide_timer.stop()
+    popup.show()
+    popup.raise_()
+
+
+def dismiss_table_cell_tooltip() -> None:
+    global _table_cell_popup
+    if _table_cell_popup is None:
+        return
+    try:
+        _table_cell_popup.hide()
+    except RuntimeError:
+        pass
+
+
+def _refresh_rounded_tooltip_popup(popup: _RoundedTooltipPopup | None) -> None:
+    if popup is None:
+        return
+    try:
+        popup.set_palette_fn(hover_tooltip_palette)
+        if popup.isVisible():
+            text = popup._label.text()
+            popup._label.setText(text)
+            popup.update()
+    except RuntimeError:
+        pass
+
+
+def refresh_hover_tooltip_theme() -> None:
+    """主题切换后刷新全部圆角悬停提示配色。"""
+    _refresh_rounded_tooltip_popup(_popup)
+    _refresh_rounded_tooltip_popup(_table_cell_popup)
+    if _large_popup is not None:
+        try:
+            _large_popup._apply_theme()
+            if _large_popup.isVisible():
+                _large_popup.update()
+        except RuntimeError:
+            pass
+    refresh_pointed_tooltip_theme()
+    try:
+        from utils.xiaotai_pointed_tooltip import refresh_xiaotai_pointed_tooltip_theme
+
+        refresh_xiaotai_pointed_tooltip_theme()
+    except Exception:
+        pass
+
+
+def refresh_table_cell_tooltip_theme() -> None:
+    """向后兼容：委托 ``refresh_hover_tooltip_theme``。"""
+    refresh_hover_tooltip_theme()
 

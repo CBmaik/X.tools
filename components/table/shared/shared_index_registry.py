@@ -1,14 +1,24 @@
-"""按文件共享倒排索引与预热调度（多 Tab 同文件复用一份索引）。"""
+"""按文件 + data_type 共享倒排索引与预热调度（同类型多表复用一份索引）。"""
 from __future__ import annotations
 
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Tuple
 
 from utils.logger import debug_log
+from utils.publish_scope import normalize_publish_data_type
 
-FileKey = Tuple[str, str]
+# (tab_title, file_name, data_type)
+FileKey = Tuple[str, str, str]
+
+
+def _make_key(tab_title: str, file_name: str, data_type: str = "point") -> FileKey:
+    return (
+        str(tab_title or ""),
+        str(file_name or ""),
+        normalize_publish_data_type(data_type),
+    )
 
 
 @dataclass
@@ -22,7 +32,7 @@ class _SharedIndexEntry:
 
 
 class SharedIndexRegistry:
-    """(tab_title, file_name) → 共享 InvertedIndexManager。"""
+    """(tab_title, file_name, data_type) → 共享 InvertedIndexManager。"""
 
     _instance = None
     _lock = threading.Lock()
@@ -35,10 +45,10 @@ class SharedIndexRegistry:
                 cls._instance = inst
             return cls._instance
 
-    def acquire(self, tab_title: str, file_name: str):
+    def acquire(self, tab_title: str, file_name: str, data_type: str = "point"):
         from components.table.cache.inverted_index_manager import InvertedIndexManager
 
-        key = (str(tab_title), str(file_name))
+        key = _make_key(tab_title, file_name, data_type)
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
@@ -47,8 +57,8 @@ class SharedIndexRegistry:
             entry.refcount += 1
             return entry.index
 
-    def release(self, tab_title: str, file_name: str) -> None:
-        key = (str(tab_title), str(file_name))
+    def release(self, tab_title: str, file_name: str, data_type: str = "point") -> None:
+        key = _make_key(tab_title, file_name, data_type)
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
@@ -68,9 +78,10 @@ class SharedIndexRegistry:
         file_name: str,
         build_fn: Callable[[], None],
         delay_seconds: float = 2.0,
+        data_type: str = "point",
     ) -> None:
-        """每个文件仅调度一次延迟预热。"""
-        key = (str(tab_title), str(file_name))
+        """每个 (文件, data_type) 仅调度一次延迟预热。"""
+        key = _make_key(tab_title, file_name, data_type)
         with self._lock:
             entry = self._entries.get(key)
             if entry is None or entry.warmup_scheduled or entry.warmup_done:
@@ -90,12 +101,14 @@ class SharedIndexRegistry:
         threading.Thread(
             target=_deferred,
             daemon=True,
-            name=f'IndexWarmup-{file_name}',
+            name=f'IndexWarmup-{file_name}-{key[2]}',
         ).start()
 
-    def try_begin_build(self, tab_title: str, file_name: str) -> bool:
-        """同一文件并发构建去重。"""
-        key = (str(tab_title), str(file_name))
+    def try_begin_build(
+        self, tab_title: str, file_name: str, data_type: str = "point"
+    ) -> bool:
+        """同一 (文件, data_type) 并发构建去重。"""
+        key = _make_key(tab_title, file_name, data_type)
         with self._lock:
             entry = self._entries.get(key)
             if entry is None or entry.building:
@@ -103,8 +116,10 @@ class SharedIndexRegistry:
             entry.building = True
             return True
 
-    def end_build(self, tab_title: str, file_name: str) -> None:
-        key = (str(tab_title), str(file_name))
+    def end_build(
+        self, tab_title: str, file_name: str, data_type: str = "point"
+    ) -> None:
+        key = _make_key(tab_title, file_name, data_type)
         with self._lock:
             entry = self._entries.get(key)
             if entry is not None:

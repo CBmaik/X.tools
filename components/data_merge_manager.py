@@ -126,17 +126,9 @@ class DataMergeManager:
 
     def format_timestamp(self, timestamp):
         """将时间戳转换为年月日时分秒格式"""
-        if not timestamp or timestamp == 0:
-            return ''
-        try:
-            # 处理毫秒时间戳
-            if timestamp > 10**12:
-                timestamp = timestamp / 1000
-            import datetime
-            dt = datetime.datetime.fromtimestamp(timestamp)
-            return dt.strftime('%m-%d %H:%M:%S')
-        except Exception:
-            return ''
+        from components.common.data_formatter import format_timestamp
+
+        return format_timestamp(timestamp)
 
     def _handle_timestamp_warning(self, ts, now, time_diff):
         """处理时间戳异常告警（带去重和节流）

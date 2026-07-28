@@ -17,6 +17,7 @@ class FileOperationManager:
         self.main_window = main_window
         self.tooltip = tooltip
         self.tab_manager = tab_manager
+        self._create_busy = False
     
     def ensure_directory(self, directory):
         """
@@ -74,14 +75,32 @@ class FileOperationManager:
         messagebody_dir = global_path_manager.get_messagebody_path()
         tab_folder = os.path.join(messagebody_dir, tab_title)
         return os.path.join(tab_folder, file_name)
+
+    def _set_create_busy(self, busy: bool) -> None:
+        self._create_busy = busy
+        mw = self.main_window
+        lcm = getattr(mw, "left_container_manager", None) if mw else None
+        flc = getattr(lcm, "file_list_container", None) if lcm else None
+        if flc is not None and hasattr(flc, "add_file_btn"):
+            try:
+                flc.add_file_btn.setEnabled(not busy)
+            except RuntimeError:
+                pass
     
-    def handle_add_excel_device(self):
+    def handle_add_excel_device(self, on_done=None):
         """
-        处理新增设备逻辑 - 使用DB格式
+        处理新增设备逻辑 - 使用DB格式。
+
+        跨 Tab 唯一性检查与写库在后台线程执行，避免主线程卡顿。
+        on_done(success: bool, tab_title: str | None) 在主线程回调。
+        无 on_done 时仍返回 (False, None) 表示已异步启动或取消。
         """
         from components.edit_file_dialog import EditFileDialog
+        from utils.async_utils import run_async
         
-        # 显示编辑弹窗，用于输入设备名称和devKey
+        if self._create_busy:
+            return False, None
+
         confirmed, new_name, new_dev_key, new_dev_sn, param_data = EditFileDialog.show_edit_dialog(
             self.main_window, 
             current_name="", 
@@ -89,64 +108,87 @@ class FileOperationManager:
             title="新建设备"
         )
         
-        if confirmed:
-            # 获取当前活动页签
-            current_tab_index = self.tab_manager.active_tab_index
-            current_tab_title = self.tab_manager.tab_labels[current_tab_index].text()
-            
-            # 构建文件路径（根据配置选择格式）
-            messagebody_dir = global_path_manager.get_messagebody_path()
-            tab_folder = os.path.join(messagebody_dir, current_tab_title)
-            
-            # 使用DB格式创建设备
-            from utils.tab_device_paths import normalize_device_file_name
+        if not confirmed:
+            return False, None
 
-            db_file_name = normalize_device_file_name(new_name)
-            file_path = os.path.join(tab_folder, db_file_name)
-            create_method = global_file_handler.create_new_db_file
-            
-            # 确保目录存在
-            self.ensure_directory(tab_folder)
-            
-            # 检查设备名称唯一性（逻辑文件名含 .db）
-            if not self.check_file_name_unique(db_file_name, tab_folder):
-                # 显示错误提示
-                ConfirmDialog.show_error(
-                    self.main_window,
-                    "错误",
-                    "设备名称已存在，请使用其他名称",
-                )
-                return False, current_tab_title
-            
-            # 检查devKey唯一性（如果填写了devKey）
-            if new_dev_key and not self.check_dev_key_unique(new_dev_key):
-                # 显示错误提示
-                ConfirmDialog.show_error(
-                    self.main_window,
-                    "错误",
-                    "devKey已存在，请使用其他值",
-                )
-                return False, current_tab_title
-            
-            # 创建设备文件
-            success = create_method(file_path, new_dev_key, new_dev_sn, param_data)
-            
-            if success:
-                global_logger.info(f"成功创建DB格式设备: {new_name}.db")
-                try:
-                    from utils.mqtt import global_mqtt_manager
-                    global_mqtt_manager.notify_device_source_changed(current_tab_title, file_path, True)
-                except Exception:
-                    pass
-                return True, current_tab_title
-            else:
-                ConfirmDialog.show_error(
-                    self.main_window,
-                    "错误",
-                    "创建设备失败，设备名称或 devKey 可能已存在",
-                )
-                return False, current_tab_title
+        current_tab_index = self.tab_manager.active_tab_index
+        from utils.tab_helper import get_tab_title
+
+        current_tab_title = get_tab_title(self.tab_manager, current_tab_index)
+        if not current_tab_title:
+            return False, None
         
+        messagebody_dir = global_path_manager.get_messagebody_path()
+        tab_folder = os.path.join(messagebody_dir, current_tab_title)
+        
+        from utils.tab_device_paths import normalize_device_file_name
+
+        db_file_name = normalize_device_file_name(new_name)
+        file_path = os.path.join(tab_folder, db_file_name)
+
+        # 当前 Tab 内文件名快检（不触发跨 Tab 迁移）
+        from utils.tab_device_service import TabDeviceService
+
+        if not TabDeviceService.check_file_name_unique_in_tab(
+            current_tab_title, db_file_name
+        ):
+            ConfirmDialog.show_error(
+                self.main_window,
+                "错误",
+                "设备名称已存在，请使用其他名称",
+            )
+            return False, current_tab_title
+
+        self._set_create_busy(True)
+
+        def _create_worker():
+            self.ensure_directory(tab_folder)
+            # 完整唯一性（可含 ensure_tab_ready / 跨 Tab 扫描）
+            if not TabDeviceService.check_file_name_unique_in_tab(
+                current_tab_title, db_file_name
+            ):
+                return {"ok": False, "error": "name"}
+            if new_dev_key and not global_file_handler.check_dev_key_unique(new_dev_key):
+                return {"ok": False, "error": "dev_key"}
+            success = global_file_handler.create_new_db_file(
+                file_path, new_dev_key, new_dev_sn, param_data
+            )
+            if not success:
+                return {"ok": False, "error": "create"}
+            return {"ok": True, "file_path": file_path, "name": new_name}
+
+        def _on_create_done(result) -> None:
+            self._set_create_busy(False)
+            payload = None
+            if isinstance(result, dict) and result.get("success"):
+                payload = result.get("data")
+            if not isinstance(payload, dict) or not payload.get("ok"):
+                err = (payload or {}).get("error") if isinstance(payload, dict) else None
+                if err == "name":
+                    msg = "设备名称已存在，请使用其他名称"
+                elif err == "dev_key":
+                    msg = "devKey已存在，请使用其他值"
+                else:
+                    msg = "创建设备失败，设备名称或 devKey 可能已存在"
+                    if isinstance(result, dict) and result.get("error"):
+                        global_logger.error("异步创建设备失败: %s", result.get("error"))
+                ConfirmDialog.show_error(self.main_window, "错误", msg)
+                if callable(on_done):
+                    on_done(False, current_tab_title)
+                return
+
+            global_logger.info(f"成功创建DB格式设备: {payload.get('name')}.db")
+            try:
+                from utils.mqtt import global_mqtt_manager
+                global_mqtt_manager.notify_device_source_changed(
+                    current_tab_title, payload.get("file_path"), True
+                )
+            except Exception:
+                pass
+            if callable(on_done):
+                on_done(True, current_tab_title)
+
+        run_async(_create_worker, callback=_on_create_done)
         return False, None
     
     def cleanup(self):
@@ -165,4 +207,3 @@ class FileOperationManager:
         except Exception as e:
             from utils.logger import global_logger
             global_logger.error(f"清理FileOperationManager资源失败: {e}")
-

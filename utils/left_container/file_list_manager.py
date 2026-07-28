@@ -168,7 +168,12 @@ class FileListManager:
     def handle_add_device_clicked(self):
         """处理新增设备按钮点击事件"""
         try:
-            success, current_tab_title = self.file_operation_manager.handle_add_excel_device()
+            def _on_created(success, current_tab_title):
+                if success and current_tab_title:
+                    self.update_files(current_tab_title)
+                    self.container_manager.update_file_count_indicator()
+
+            self.file_operation_manager.handle_add_excel_device(on_done=_on_created)
         except Exception as e:
             global_logger.error(f"新建设备未捕获异常: {e}", exc_info=True)
             try:
@@ -177,11 +182,6 @@ class FileListManager:
             except Exception:
                 pass
             return
-        if success and current_tab_title:
-            # 更新设备列表
-            self.update_files(current_tab_title)
-            # 更新设备数量指示器
-            self.container_manager.update_file_count_indicator()
     
     def handle_file_card_clicked(self, file_name):
         """处理文件卡片点击事件"""
@@ -191,104 +191,122 @@ class FileListManager:
             if 0 <= current_tab_index < len(self.tab_manager.tab_pages):
                 current_tab_data = self.tab_manager.tab_pages[current_tab_index]
                 
-                # 获取当前页签标题
-                if current_tab_index < len(self.tab_manager.tab_labels):
-                    current_tab_title = self.tab_manager.tab_labels[current_tab_index].text()
-                    
-                    # 构建文件路径
-                    file_path = self.file_operation_manager.get_file_path(current_tab_title, file_name)
-                    
-                    # 检查文件是否存在
-                    from utils.tab_device_listing import device_path_exists
+                from utils.tab_helper import get_tab_title
 
-                    if not device_path_exists(file_path):
-                        # 文件不存在，显示错误提示并切换到默认页面
+                current_tab_title = get_tab_title(self.tab_manager, current_tab_index)
+                if not current_tab_title:
+                    return
+
+                # 构建文件路径
+                file_path = self.file_operation_manager.get_file_path(current_tab_title, file_name)
+
+                # 检查文件是否存在
+                from utils.tab_device_listing import device_path_exists
+
+                if not device_path_exists(file_path):
+                    # 文件不存在，显示错误提示并切换到默认页面
+                    if self.tooltip:
+                        self.tooltip.show_tooltip(f"文件不存在: {file_name}", status="error", duration=3000)
+
+                    # 清除当前文件状态
+                    current_tab_data['current_file'] = None
+                    current_tab_data['focused_card'] = None
+
+                    # 切换到默认页面
+                    if 'other_page' in current_tab_data:
+                        other_page = current_tab_data['other_page']
+                        other_page.show_default_icon()
+                        # 确保切换到其他页面
+                        self.tab_manager.tab_page_switcher.show_other_page(self.tab_manager)
+
+                        # 更新焦点状态
+                        self.file_card_manager.set_focused_card(None)
+                    return
+
+                # 检查文件类型
+                ext = os.path.splitext(file_name)[1].lower()
+
+                # 切换到其他页面
+                self.tab_manager.tab_page_switcher.show_other_page(self.tab_manager)
+
+                # 根据文件类型显示不同的列表
+                if 'other_page' in current_tab_data:
+                    other_page = current_tab_data['other_page']
+
+                    try:
+                        if ext == '.db':
+                            file_name_without_ext = os.path.splitext(file_name)[0]
+                            self.file_card_manager.set_focused_card(file_name_without_ext)
+                            current_tab_data['current_file'] = file_name
+                            current_tab_data['focused_card'] = file_name_without_ext
+
+                            self._ensure_file_load_signal()
+                            self._file_load_request_id = next_request_id()
+                            self._pending_file_path = file_path
+                            other_page.show_points_loading(file_name)
+                            from PyQt6.QtCore import QEventLoop
+                            from PyQt6.QtWidgets import QApplication
+
+                            app = QApplication.instance()
+                            if app is not None:
+                                app.processEvents(
+                                    QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+                                )
+                            from utils.stability_tasks import FileCardLoadTask
+                            from utils.async_task import global_task_manager
+
+                            task = FileCardLoadTask(
+                                self._file_load_signal,
+                                file_path,
+                                file_name,
+                                self._file_load_request_id,
+                            )
+                            global_task_manager.submit_task(task)
+                        else:
+                            # 非 .db（JSON 测点/事件文件）：与 .db 统一走异步路径，
+                            # 主线程只设焦点态 + loading 占位，重 I/O 下沉到 FileViewLoadTask。
+                            file_name_without_ext = os.path.splitext(file_name)[0]
+                            self.file_card_manager.set_focused_card(file_name_without_ext)
+                            current_tab_data['current_file'] = file_name
+                            current_tab_data['focused_card'] = file_name_without_ext
+
+                            self._ensure_file_view_load_signal()
+                            self._file_view_load_request_id = next_request_id()
+                            self._pending_view_file_path = file_path
+                            other_page.show_points_loading(file_name)
+                            from PyQt6.QtCore import QEventLoop
+                            from PyQt6.QtWidgets import QApplication
+
+                            app = QApplication.instance()
+                            if app is not None:
+                                app.processEvents(
+                                    QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+                                )
+                            from utils.stability_tasks import FileViewLoadTask
+                            from utils.async_task import global_task_manager
+
+                            view_task = FileViewLoadTask(
+                                self._file_view_load_signal,
+                                file_path,
+                                file_name,
+                                self._file_view_load_request_id,
+                            )
+                            global_task_manager.submit_task(view_task)
+                    except Exception as e:
+                        global_logger.error(f'读取或解析文件失败: {e}')
+                        # 如果失败，显示错误信息并提示用户
+                        other_page.clear_content()
+
                         if self.tooltip:
-                            self.tooltip.show_tooltip(f"文件不存在: {file_name}", status="error", duration=3000)
-                        
+                            self.tooltip.show_tooltip(
+                                f'读取文件失败: {str(e)}',
+                                status="error",
+                                duration=3000
+                            )
+
                         # 清除当前文件状态
                         current_tab_data['current_file'] = None
                         current_tab_data['focused_card'] = None
-                        
-                        # 切换到默认页面
-                        if 'other_page' in current_tab_data:
-                            other_page = current_tab_data['other_page']
-                            other_page.show_default_icon()
-                            # 确保切换到其他页面
-                            self.tab_manager.tab_page_switcher.show_other_page(self.tab_manager)
-                            
-                            # 更新焦点状态
-                            self.file_card_manager.set_focused_card(None)
-                        return
-                    
-                    # 检查文件类型
-                    ext = os.path.splitext(file_name)[1].lower()
-
-                    # 切换到其他页面
-                    self.tab_manager.tab_page_switcher.show_other_page(self.tab_manager)
-
-                    # 根据文件类型显示不同的列表
-                    if 'other_page' in current_tab_data:
-                        other_page = current_tab_data['other_page']
-
-                        try:
-                            if ext == '.db':
-                                file_name_without_ext = os.path.splitext(file_name)[0]
-                                self.file_card_manager.set_focused_card(file_name_without_ext)
-                                current_tab_data['current_file'] = file_name
-                                current_tab_data['focused_card'] = file_name_without_ext
-
-                                self._ensure_file_load_signal()
-                                self._file_load_request_id = next_request_id()
-                                self._pending_file_path = file_path
-                                other_page.show_points_loading(file_name)
-                                from utils.stability_tasks import FileCardLoadTask
-                                from utils.async_task import global_task_manager
-
-                                task = FileCardLoadTask(
-                                    self._file_load_signal,
-                                    file_path,
-                                    file_name,
-                                    self._file_load_request_id,
-                                )
-                                global_task_manager.submit_task(task)
-                            else:
-                                # 非 .db（JSON 测点/事件文件）：与 .db 统一走异步路径，
-                                # 主线程只设焦点态 + loading 占位，重 I/O 下沉到 FileViewLoadTask。
-                                file_name_without_ext = os.path.splitext(file_name)[0]
-                                self.file_card_manager.set_focused_card(file_name_without_ext)
-                                current_tab_data['current_file'] = file_name
-                                current_tab_data['focused_card'] = file_name_without_ext
-
-                                self._ensure_file_view_load_signal()
-                                self._file_view_load_request_id = next_request_id()
-                                self._pending_view_file_path = file_path
-                                other_page.show_points_loading(file_name)
-                                from utils.stability_tasks import FileViewLoadTask
-                                from utils.async_task import global_task_manager
-
-                                view_task = FileViewLoadTask(
-                                    self._file_view_load_signal,
-                                    file_path,
-                                    file_name,
-                                    self._file_view_load_request_id,
-                                )
-                                global_task_manager.submit_task(view_task)
-                        except Exception as e:
-                            global_logger.error(f'读取或解析文件失败: {e}')
-                            # 如果失败，显示错误信息并提示用户
-                            other_page.clear_content()
-                            
-                            if self.tooltip:
-                                self.tooltip.show_tooltip(
-                                    f'读取文件失败: {str(e)}',
-                                    status="error",
-                                    duration=3000
-                                )
-                            
-                            # 清除当前文件状态
-                            current_tab_data['current_file'] = None
-                            current_tab_data['focused_card'] = None
         except Exception as e:
             global_logger.error(f'文件卡片点击处理失败: {e}')
             # 向用户显示错误提示

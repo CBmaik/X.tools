@@ -1,61 +1,54 @@
 {
   "schema": "xtools.mqtt_publish_benchmark.v1",
-  "recorded_at": "2026-06-29T07:34:03Z",
+  "recorded_at": "2026-07-16T05:26:02Z",
   "gap_ms": 5,
   "gap_sweep": [
-    10,
-    5,
-    0
+    20,
+    5
   ],
-  "max_devs_per_message": 4,
+  "max_devs_per_message": 2,
   "queue_max": 1024,
   "runs": [
     {
       "device_count": 100,
-      "max_devs_per_message": 4,
-      "wire_message_count": 25,
-      "gap_ms": 10,
+      "max_devs_per_message": 2,
+      "wire_message_count": 50,
+      "gap_ms": 20,
       "queue_max": 1024,
-      "enqueued": 25,
+      "enqueued": 50,
       "rejected": 0,
-      "enqueue_ms": 0.09,
-      "drain_ms": 270.37,
+      "enqueue_ms": 0.1,
+      "drain_ms": 1016.84,
       "drain_ok": true,
-      "wire_msgs_per_sec": 93.98,
-      "avg_wire_latency_ms": 10.76,
-      "async_rejected": 0
+      "wire_msgs_per_sec": 49.26,
+      "wire_lifetime_mps": 49.26,
+      "avg_wire_latency_ms": 20.21,
+      "async_rejected": 0,
+      "wire_hooks_pending": 0
     },
     {
       "device_count": 100,
-      "max_devs_per_message": 4,
-      "wire_message_count": 25,
+      "max_devs_per_message": 2,
+      "wire_message_count": 50,
       "gap_ms": 5,
       "queue_max": 1024,
-      "enqueued": 25,
+      "enqueued": 50,
       "rejected": 0,
       "enqueue_ms": 0.09,
-      "drain_ms": 145.15,
+      "drain_ms": 270.62,
       "drain_ok": true,
-      "wire_msgs_per_sec": 177.3,
-      "avg_wire_latency_ms": 5.59,
-      "async_rejected": 0
-    },
-    {
-      "device_count": 100,
-      "max_devs_per_message": 4,
-      "wire_message_count": 25,
-      "gap_ms": 0,
-      "queue_max": 1024,
-      "enqueued": 25,
-      "rejected": 0,
-      "enqueue_ms": 0.07,
-      "drain_ms": 140.15,
-      "drain_ok": true,
-      "wire_msgs_per_sec": 160.26,
-      "avg_wire_latency_ms": 5.55,
-      "async_rejected": 0
+      "wire_msgs_per_sec": 177.94,
+      "wire_lifetime_mps": 177.94,
+      "avg_wire_latency_ms": 5.34,
+      "async_rejected": 0,
+      "wire_hooks_pending": 0
     }
   ],
-  "p50_drain_ms": 145.15,
-  "p95_drain_ms": 145.15
+  "p50_drain_ms": 643.73,
+  "p95_drain_ms": 270.62,
+  "diagnosis": {
+    "bottleneck": "wire_gap",
+    "reason": "gap 20→5ms 时 drain 约 1017→271ms，吞吐受 wire gap 主导；结论：保持 MqttPublishQueue 串行 wire，不迁 asyncio；优先调 max_devs/merge 与 gap",
+    "recommendation": "raise MQTT_PUBLISH_MAX_DEVS_PER_MESSAGE / enable merge under broker budget; tune MQTT_WIRE_PUBLISH_GAP_MS; do not migrate to asyncio for throughput"
+  }
 }

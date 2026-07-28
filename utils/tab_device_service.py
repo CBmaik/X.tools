@@ -24,6 +24,30 @@ def _opt_from_counts(points_count: int, events_count: int, services_count: int) 
     return 2
 
 
+def _event_started_int(item: dict | None) -> int:
+    """事件「是否发布」→ SQLite INTEGER（默认 0）。"""
+    if not isinstance(item, dict):
+        return 0
+    raw = item.get("started", item.get("is_started", False))
+    if raw in (True, 1, "1", "true", "True", "yes", "on"):
+        return 1
+    try:
+        return 1 if int(raw) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _event_started_bool(row) -> bool:
+    """从 sqlite Row/映射读取 started，缺列视为 False。"""
+    try:
+        keys = row.keys() if hasattr(row, "keys") else ()
+        if keys and "started" not in keys:
+            return False
+        return bool(int(row["started"] or 0))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 class TabDeviceService:
     """Tab 级 devices.db 的统一数据访问层。"""
 
@@ -40,6 +64,39 @@ class TabDeviceService:
             (file_name,),
         ).fetchone()
         return row
+
+    @staticmethod
+    def _purge_device_children(conn, device_id: int) -> None:
+        """清理指定 device_id 下全部子表数据（删除设备 / 导入前防孤儿冲突）。"""
+        device_id = int(device_id)
+        conn.execute(
+            "DELETE FROM event_out_params WHERE event_id IN "
+            "(SELECT id FROM events WHERE device_id = ?)",
+            (device_id,),
+        )
+        conn.execute("DELETE FROM events WHERE device_id = ?", (device_id,))
+        conn.execute("DELETE FROM point_sync WHERE device_id = ?", (device_id,))
+        conn.execute("DELETE FROM points WHERE device_id = ?", (device_id,))
+        conn.execute("DELETE FROM services WHERE device_id = ?", (device_id,))
+        try:
+            conn.execute("DELETE FROM param_config WHERE device_id = ?", (device_id,))
+        except Exception:
+            pass
+        conn.execute("DELETE FROM device_stats WHERE device_id = ?", (device_id,))
+        conn.execute("DELETE FROM migration_log WHERE device_id = ?", (device_id,))
+
+    @staticmethod
+    def _dedupe_points_by_key(points: list | None) -> list[dict]:
+        """按 key 去重（后者覆盖前者），并跳过空标识符。"""
+        by_key: dict[str, dict] = {}
+        for item in points or []:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "").strip()
+            if not key:
+                continue
+            by_key[key] = item
+        return list(by_key.values())
 
     @staticmethod
     def _touch_device_mtime(conn, device_id: int) -> None:
@@ -311,6 +368,7 @@ class TabDeviceService:
                             "outParams": out_params,
                             "_name": str(row["_name"]) if row["_name"] else "",
                             "expression": str(row["expression"]) if row["expression"] else "",
+                            "started": _event_started_bool(row),
                         }
                     )
 
@@ -366,10 +424,19 @@ class TabDeviceService:
     ) -> bool:
         import sqlite3
 
+        from utils.base_classes import BaseUtils
 
         file_name = normalize_device_file_name(file_name)
         dev_key = cls._normalize_dev_key(dev_key)
         dev_sn = str(dev_sn or "")
+
+        if dev_key:
+            valid, message = BaseUtils.validate_dev_key(dev_key)
+            if not valid:
+                global_logger.warning(
+                    f"创建设备失败(dev_key 非法): {tab_title}/{file_name}, {message}"
+                )
+                return False
 
         store = cls._store(tab_title)
         try:
@@ -381,7 +448,16 @@ class TabDeviceService:
                         global_logger.warning(f"设备已存在(per_tab): {file_name}")
                         return False
 
-                    if dev_key and not cls._dev_key_available(conn, dev_key):
+                    if not dev_key:
+                        try:
+                            dev_key = cls._generate_unique_dev_key(conn)
+                        except Exception as e:
+                            global_logger.error(
+                                f"创建设备失败(生成 dev_key): {tab_title}/{file_name}, {e}"
+                            )
+                            return False
+
+                    if not cls._dev_key_available(conn, dev_key):
                         global_logger.warning(
                             f"dev_key 已存在(per_tab): {dev_key}, tab={tab_title}"
                         )
@@ -396,6 +472,7 @@ class TabDeviceService:
                         (file_name, dev_key, dev_sn, now, now),
                     )
                     device_id = int(cur.lastrowid)
+                    cls._purge_device_children(conn, device_id)
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO device_stats
@@ -506,9 +583,11 @@ class TabDeviceService:
                     (file_name, dev_key, dev_sn, ctime or now, now),
                 )
                 device_id = int(cur.lastrowid)
+                # 防孤儿 device_id 复用：先清掉该 id 下残留子行
+                cls._purge_device_children(conn, device_id)
 
-                for item in file_data.get("points") or []:
-                    point_key = item.get("key", "")
+                for item in cls._dedupe_points_by_key(file_data.get("points")):
+                    point_key = str(item.get("key") or "").strip()
                     conn.execute(
                         """
                         INSERT INTO points
@@ -544,8 +623,8 @@ class TabDeviceService:
                 for item in file_data.get("events") or []:
                     cur_ev = conn.execute(
                         """
-                        INSERT INTO events (_name, type, code, ts, expression, device_id)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO events (_name, type, code, ts, expression, started, device_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item.get("_name", ""),
@@ -553,6 +632,7 @@ class TabDeviceService:
                             item.get("identifier", item.get("code", "")),
                             int(item.get("ts", 0)),
                             item.get("expression", ""),
+                            _event_started_int(item),
                             device_id,
                         ),
                     )
@@ -663,8 +743,8 @@ class TabDeviceService:
                     conn.execute("DELETE FROM point_sync WHERE device_id = ?", (device_id,))
                     conn.execute("DELETE FROM points WHERE device_id = ?", (device_id,))
                     changed_items = []
-                    for item in updated_data:
-                        point_key = item.get("key", "")
+                    for item in cls._dedupe_points_by_key(updated_data):
+                        point_key = str(item.get("key") or "").strip()
                         conn.execute(
                             """
                             INSERT INTO points
@@ -721,8 +801,8 @@ class TabDeviceService:
                     for item in updated_data:
                         cur_ev = conn.execute(
                             """
-                            INSERT INTO events (_name, type, code, ts, expression, device_id)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            INSERT INTO events (_name, type, code, ts, expression, started, device_id)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 item.get("_name", ""),
@@ -730,6 +810,7 @@ class TabDeviceService:
                                 item.get("identifier", item.get("code", "")),
                                 int(item.get("ts", 0)),
                                 item.get("expression", ""),
+                                _event_started_int(item),
                                 device_id,
                             ),
                         )
@@ -902,7 +983,7 @@ class TabDeviceService:
                     event_code = row_data.get("identifier", row_data.get("code", ""))
                     conn.execute(
                         """
-                        UPDATE events SET _name=?, type=?, code=?, ts=?, expression=?
+                        UPDATE events SET _name=?, type=?, code=?, ts=?, expression=?, started=?
                         WHERE device_id=? AND code=? AND ts=?
                         """,
                         (
@@ -911,6 +992,7 @@ class TabDeviceService:
                             event_code,
                             int(row_data.get("ts", 0)),
                             row_data.get("expression", ""),
+                            _event_started_int(row_data),
                             device_id,
                             event_code,
                             int(row_data.get("ts", 0)),
@@ -919,8 +1001,8 @@ class TabDeviceService:
                     if conn.total_changes == 0:
                         cur_ev = conn.execute(
                             """
-                            INSERT INTO events (_name, type, code, ts, expression, device_id)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            INSERT INTO events (_name, type, code, ts, expression, started, device_id)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 row_data.get("_name", ""),
@@ -928,6 +1010,7 @@ class TabDeviceService:
                                 event_code,
                                 int(row_data.get("ts", 0)),
                                 row_data.get("expression", ""),
+                                _event_started_int(row_data),
                                 device_id,
                             ),
                         )
@@ -1008,9 +1091,12 @@ class TabDeviceService:
     ) -> bool:
         import sqlite3
 
+        from utils.base_classes import BaseUtils
+
         old_file_name = normalize_device_file_name(old_file_name)
         new_file_name = normalize_device_file_name(new_file_name)
-        new_dev_key = cls._normalize_dev_key(new_dev_key)
+        incoming_key = cls._normalize_dev_key(new_dev_key)
+        incoming_sn = str(new_dev_sn or "")
 
         store = cls._store(tab_title)
         try:
@@ -1021,23 +1107,35 @@ class TabDeviceService:
                     if not device:
                         return False
                     device_id = int(device["id"])
-                    if new_dev_key:
+                    old_key = cls._normalize_dev_key(str(device["dev_key"] or ""))
+                    old_sn = str(device["dev_sn"] or "")
+                    # 空值不覆盖已有字段，避免二次同步/编辑抹掉 sn、key
+                    final_key = incoming_key or old_key
+                    final_sn = incoming_sn if incoming_sn else old_sn
+
+                    if final_key and final_key != old_key:
+                        valid, message = BaseUtils.validate_dev_key(final_key)
+                        if not valid:
+                            global_logger.warning(
+                                f"更新失败(dev_key 非法): {final_key}, {message}"
+                            )
+                            return False
                         dup = conn.execute(
                             """
                             SELECT file_name FROM devices
                             WHERE lower(trim(dev_key)) = lower(trim(?)) AND id != ?
                             """,
-                            (new_dev_key, device_id),
+                            (final_key, device_id),
                         ).fetchone()
                         if dup:
-                            global_logger.warning(f"更新失败，dev_key 已存在: {new_dev_key}")
+                            global_logger.warning(f"更新失败，dev_key 已存在: {final_key}")
                             return False
                     conn.execute(
                         """
                         UPDATE devices SET file_name=?, dev_key=?, dev_sn=?, mtime=?
                         WHERE id=?
                         """,
-                        (new_file_name, new_dev_key, new_dev_sn, _now(), device_id),
+                        (new_file_name, final_key, final_sn, _now(), device_id),
                     )
                     if param_data:
                         conn.execute("DELETE FROM param_config WHERE device_id=?", (device_id,))
@@ -1084,7 +1182,9 @@ class TabDeviceService:
                 device = cls._get_device_row(conn, tab_title, file_name)
                 if not device:
                     return False
-                conn.execute("DELETE FROM devices WHERE id=?", (int(device["id"]),))
+                device_id = int(device["id"])
+                cls._purge_device_children(conn, device_id)
+                conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
                 conn.commit()
         try:
             from utils.runtime_tuning import publish_tab_db_only_enabled
@@ -1116,7 +1216,9 @@ class TabDeviceService:
                 device = cls._get_device_row(conn, tab_title, TAB_PUBLISH_DB_FILENAME)
                 if not device:
                     return False
-                conn.execute("DELETE FROM devices WHERE id=?", (int(device["id"]),))
+                device_id = int(device["id"])
+                cls._purge_device_children(conn, device_id)
+                conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
                 conn.commit()
         global_logger.info(
             f"已清理误导入设备记录: {tab_title}/{TAB_PUBLISH_DB_FILENAME}"
@@ -1253,6 +1355,11 @@ class TabDeviceService:
                 global_logger.warning(f"克隆目标已存在: {tab_title}/{dst_file_name}")
                 return None
 
+        try:
+            cls._store(tab_title).cleanup_orphan_rows()
+        except Exception as e:
+            global_logger.debug("克隆前清理孤儿行失败: %s", e)
+
         file_data = cls.read_device(tab_title, src_file_name)
         if not file_data:
             return None
@@ -1278,6 +1385,10 @@ class TabDeviceService:
 
         cls.remove_bogus_publish_device_records(tab_title)
         maybe_migrate_tab(tab_title)
+        try:
+            cls._store(tab_title).cleanup_orphan_rows()
+        except Exception as e:
+            global_logger.debug("清理孤儿设备行失败: %s", e)
 
     @classmethod
     def read_file(cls, file_path: str, **kwargs):
@@ -1364,7 +1475,29 @@ class TabDeviceService:
         return cls.delete_device(tab_title, file_name)
 
     @classmethod
+    def device_exists_fast(cls, file_path: str) -> bool:
+        """主线程安全的存在性检查：不触发 ensure_tab_ready / 迁移。"""
+        ctx = cls.resolve_context(file_path)
+        if not ctx:
+            return False
+        tab_title, file_name = ctx
+        store = cls._store(tab_title)
+        if not store.tab_db_exists():
+            return False
+        try:
+            with store.connection() as conn:
+                return cls._get_device_row(conn, tab_title, file_name) is not None
+        except Exception:
+            try:
+                store.ensure_schema()
+                with store.connection() as conn:
+                    return cls._get_device_row(conn, tab_title, file_name) is not None
+            except Exception:
+                return False
+
+    @classmethod
     def device_exists_at_path(cls, file_path: str) -> bool:
+        """完整路径存在性（含迁移）；仅用于后台 worker，勿在 GUI 热路径调用。"""
         ctx = cls.resolve_context(file_path)
         if not ctx:
             return False

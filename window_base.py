@@ -1,8 +1,9 @@
 from PyQt6.QtWidgets import QWidget, QApplication
-from PyQt6.QtCore import Qt, QPoint, QEvent, QSize, QTimer, QRect
-from PyQt6.QtGui import QPainter, QPainterPath, QCursor
+from PyQt6.QtCore import Qt, QPoint, QEvent, QSize, QTimer, QRect, QRectF
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPainterPath
 from enum import Enum
 from utils.logger import global_logger
+
 
 class WindowState(Enum):
     NORMAL = 0
@@ -41,17 +42,54 @@ class WindowBase(QWidget):
         self.painter_path_cache = None
         self.cache_size = None
         self._cached_corner_radius: int | None = None
+        self._cached_shadow_pad: int | None = None
 
         # 最大化前保存的正常几何（无边框窗口还原时使用）
         self._chrome_normal_geometry: QRect | None = None
         self._chrome_visual_key: tuple | None = None
         self._chrome_toggle_guard = False
+        # 最大化标题栏拖拽还原（按下后超阈值再 unsnap）
+        self._pending_unsnap = False
+        self._title_drag_armed = False
+        self._unsnap_press_global = QPoint()
+        self._unsnap_offset_x_ratio = 0.5
+        self._unsnap_drag_threshold_px = 8
+        # changeEvent 与 toggle 去重：toggle 路径已同步 chrome 时跳过一轮
+        self._chrome_sync_from_toggle = False
 
     def _fixed_resize_blocked(self):
         return self.isMaximized() or self.isFullScreen()
 
     def _window_corner_radius(self) -> int:
         return 0 if self._fixed_resize_blocked() else 10
+
+    def _chrome_shadow_pad(self) -> int:
+        """最大化/全屏无投影边距；普通窗口用 window shadow pad。"""
+        if self._fixed_resize_blocked():
+            return 0
+        try:
+            from utils.design_tokens import shadow_spec
+            from utils.theme_palette import is_app_dark
+
+            return int(shadow_spec("window", dark=is_app_dark())["pad"])
+        except Exception:
+            return 8
+
+    def _chrome_shadow_spec(self):
+        try:
+            from utils.design_tokens import shadow_spec
+            from utils.theme_palette import is_app_dark
+
+            return shadow_spec("window", dark=is_app_dark())
+        except Exception:
+            return {"pad": 8, "blur_steps": 6, "offset_y": 2, "alpha": 55}
+
+    def _sync_chrome_content_margins(self) -> None:
+        """内容布局避开阴影带。"""
+        pad = self._chrome_shadow_pad()
+        layout = self.layout()
+        if layout is not None:
+            layout.setContentsMargins(pad, pad, pad, pad)
 
     def _chrome_visual_cache_key(self) -> tuple:
         try:
@@ -60,7 +98,16 @@ class WindowBase(QWidget):
             dark = is_app_dark()
         except Exception:
             dark = False
-        return (self._fixed_resize_blocked(), dark)
+        pad = 0 if self._fixed_resize_blocked() else 8
+        try:
+            from utils.design_tokens import shadow_spec
+
+            pad = int(shadow_spec("window", dark=dark)["pad"])
+            if self._fixed_resize_blocked():
+                pad = 0
+        except Exception:
+            pass
+        return (self._fixed_resize_blocked(), dark, pad)
 
     def update_window_corner_chrome(self, *, force: bool = False) -> None:
         """最大化/还原时同步主窗口圆角（QSS + 自绘背景）。"""
@@ -81,20 +128,73 @@ class WindowBase(QWidget):
         self.painter_path_cache = None
         self.cache_size = None
         self._cached_corner_radius = self._window_corner_radius()
+        self._cached_shadow_pad = None
+        self._sync_chrome_content_margins()
         self.update()
 
-    def _restore_normal_geometry_if_saved(self) -> None:
-        """无边框窗口 showNormal 后恢复最大化前的几何，避免额外 layout 抖动。"""
+    def _save_normal_geometry(self) -> None:
+        geom = self.geometry()
+        if geom.isValid() and not geom.isEmpty():
+            self._chrome_normal_geometry = QRect(geom)
+
+    def _apply_saved_normal_geometry(self) -> None:
+        """showNormal 后同步恢复最大化前几何（避免 singleShot 与 resize 竞态）。"""
         geom = self._chrome_normal_geometry
         if geom is None or not geom.isValid() or geom.isEmpty():
             return
+        if self.isMaximized() or self.isFullScreen():
+            return
+        self.setGeometry(geom)
 
-        def _apply() -> None:
-            if self.isMaximized() or self.isFullScreen():
-                return
-            self.setGeometry(geom)
+    def _apply_chrome_after_state_change(self) -> None:
+        """状态变化后统一更新圆角/按钮并调度布局 settle。"""
+        self.update_window_corner_chrome()
+        self._sync_window_chrome_now()
+        self._schedule_chrome_sync()
+        schedule_settle = getattr(self, "_schedule_window_layout_settle", None)
+        if callable(schedule_settle):
+            schedule_settle()
 
-        QTimer.singleShot(0, _apply)
+    def _enter_maximized(self) -> None:
+        """进入最大化（保存普通几何）。"""
+        if self.isMaximized() and not self.isFullScreen():
+            return
+        self._end_window_interaction()
+        self._cancel_pending_unsnap()
+        if not self.isMaximized() and not self.isFullScreen():
+            self._save_normal_geometry()
+        # 先标记，避免 showMaximized 同步触发的 changeEvent 重复 sync
+        self._chrome_sync_from_toggle = True
+        self.showMaximized()
+        self._apply_chrome_after_state_change()
+
+    def _leave_maximized(self, *, geometry: QRect | None = None) -> None:
+        """退出最大化/全屏并恢复几何。"""
+        self._end_window_interaction()
+        self._cancel_pending_unsnap()
+        was_fixed = self.isMaximized() or self.isFullScreen()
+        # 先标记，避免 showNormal 同步触发的 changeEvent 重复 sync
+        self._chrome_sync_from_toggle = True
+        if was_fixed:
+            self.showNormal()
+        if geometry is not None and geometry.isValid() and not geometry.isEmpty():
+            self._chrome_normal_geometry = QRect(geometry)
+            if not self.isMaximized() and not self.isFullScreen():
+                self.setGeometry(geometry)
+        else:
+            self._apply_saved_normal_geometry()
+        self._apply_chrome_after_state_change()
+
+    def enter_chrome_maximized(self) -> None:
+        """外部（如右侧面板展开）恢复最大化的统一入口。"""
+        if getattr(self, "_chrome_toggle_guard", False):
+            return
+        if self.isMaximized() and not self.isFullScreen():
+            self._apply_chrome_after_state_change()
+            return
+        self._chrome_toggle_guard = True
+        QTimer.singleShot(250, lambda: setattr(self, "_chrome_toggle_guard", False))
+        self._enter_maximized()
 
     def toggle_chrome_maximize(self):
         """切换最大化 / 退出全屏（窗口控制钮与标题栏双击的统一入口）。"""
@@ -104,29 +204,104 @@ class WindowBase(QWidget):
         self._chrome_toggle_guard = True
         QTimer.singleShot(250, lambda: setattr(self, "_chrome_toggle_guard", False))
 
-        self._end_window_interaction()
-        if self.isFullScreen():
-            self.showNormal()
-            self._restore_normal_geometry_if_saved()
-        elif self.isMaximized():
-            self.showNormal()
-            self._restore_normal_geometry_if_saved()
+        if self.isFullScreen() or self.isMaximized():
+            self._leave_maximized()
         else:
-            geom = self.geometry()
-            if geom.isValid() and not geom.isEmpty():
-                self._chrome_normal_geometry = QRect(geom)
-            self.showMaximized()
-
-        self.update_window_corner_chrome()
-        self._sync_window_chrome_now()
-        self._schedule_chrome_sync()
+            self._enter_maximized()
 
     def minimize_chrome_window(self):
         """最小化主窗口（窗口控制钮统一入口）。"""
         self._end_window_interaction()
+        self._cancel_pending_unsnap()
         self.showMinimized()
         self._sync_window_chrome_now()
         self._schedule_chrome_sync()
+
+    def _cancel_pending_unsnap(self) -> None:
+        self._pending_unsnap = False
+        self._title_drag_armed = False
+
+    def arm_title_drag_at_global(self, global_point: QPoint) -> bool:
+        """标题栏按下武装拖拽（不吞事件、不 grab，保证双击仍可用）。"""
+        if self.window_state != WindowState.NORMAL:
+            return False
+        if self.isFullScreen():
+            return False
+        self._clear_edge_hover_override()
+        frame = self.frameGeometry()
+        width = max(1, frame.width())
+        offset_x = global_point.x() - frame.x()
+        self._unsnap_offset_x_ratio = max(0.0, min(1.0, offset_x / float(width)))
+        self._unsnap_press_global = QPoint(global_point)
+        self._title_drag_armed = True
+        # 最大化：超阈值再 unsnap；普通：超阈值再进入 DRAGGING
+        self._pending_unsnap = bool(self.isMaximized())
+        return True
+
+    def try_begin_title_drag_at_global(self, global_point: QPoint) -> bool:
+        """兼容旧名：武装标题栏拖拽，不立即 grab。"""
+        return self.arm_title_drag_at_global(global_point)
+
+    def update_title_drag_at_global(self, global_point: QPoint) -> bool:
+        """标题栏拖动：武装态超阈值后进入拖拽；最大化则先还原。"""
+        if self.window_state == WindowState.DRAGGING:
+            delta_pos = global_point - self.drag_start_pos
+            self.move(self.window_start_pos + delta_pos)
+            return True
+
+        if not getattr(self, "_title_drag_armed", False) and not self._pending_unsnap:
+            return False
+
+        delta = global_point - self._unsnap_press_global
+        if abs(delta.x()) < self._unsnap_drag_threshold_px and abs(
+            delta.y()
+        ) < self._unsnap_drag_threshold_px:
+            return False
+
+        if self.isMaximized() or self._pending_unsnap:
+            geom = self._chrome_normal_geometry
+            if geom is None or not geom.isValid() or geom.isEmpty():
+                geom = QRect(self.geometry())
+                avail = QApplication.primaryScreen()
+                if avail is not None:
+                    ag = avail.availableGeometry()
+                    w = min(max(geom.width(), 800), ag.width())
+                    h = min(max(geom.height(), 600), ag.height())
+                    geom = QRect(0, 0, w, h)
+            restored = QRect(geom)
+            new_x = int(global_point.x() - restored.width() * self._unsnap_offset_x_ratio)
+            new_y = int(global_point.y() - 12)
+            screen = QApplication.screenAt(global_point)
+            if screen is None:
+                screen = QApplication.primaryScreen()
+            if screen is not None:
+                ag = screen.availableGeometry()
+                new_x = max(ag.left(), min(new_x, ag.right() - restored.width()))
+                new_y = max(ag.top(), min(new_y, ag.bottom() - 40))
+            restored.moveTo(new_x, new_y)
+            self._pending_unsnap = False
+            self._title_drag_armed = False
+            self._leave_maximized(geometry=restored)
+            self.window_state = WindowState.DRAGGING
+            self.drag_start_pos = QPoint(global_point)
+            self.window_start_pos = self.pos()
+            self.grabMouse()
+            return True
+
+        # 普通窗口：超阈值进入拖拽
+        self._title_drag_armed = False
+        self.window_state = WindowState.DRAGGING
+        self.drag_start_pos = QPoint(self._unsnap_press_global)
+        self.window_start_pos = self.pos()
+        self.grabMouse()
+        delta_pos = global_point - self.drag_start_pos
+        self.move(self.window_start_pos + delta_pos)
+        return True
+
+    def end_title_drag(self) -> None:
+        """标题栏拖拽/武装态结束。"""
+        self._cancel_pending_unsnap()
+        self._end_window_interaction()
 
     def _sync_window_chrome_now(self) -> None:
         """立即同步窗口控制钮（不等待防抖），避免图标滞后导致重复点击。"""
@@ -248,28 +423,32 @@ class WindowBase(QWidget):
         """鼠标按下事件，用于窗口拖动和调整大小"""
         self._update_cursor(event.pos())
         if self.resize_direction != ResizeDirection.NONE and event.button() == Qt.MouseButton.LeftButton:
-            self.window_state = WindowState.RESIZING
-            self.drag_start_pos = event.globalPosition().toPoint()
-            self.window_start_pos = self.pos()
-            self.window_start_size = self.size()
-            self._clear_edge_hover_override()
-            self.grabMouse()
-        elif (event.button() == Qt.MouseButton.LeftButton and
-              event.pos().y() < 30 and
-              not self._fixed_resize_blocked()):
-            self.window_state = WindowState.DRAGGING
-            self.drag_start_pos = event.globalPosition().toPoint()
-            self.window_start_pos = self.pos()
-            self._clear_edge_hover_override()
-            self.grabMouse()
+            if not self._fixed_resize_blocked():
+                self.window_state = WindowState.RESIZING
+                self.drag_start_pos = event.globalPosition().toPoint()
+                self.window_start_pos = self.pos()
+                self.window_start_size = self.size()
+                self._clear_edge_hover_override()
+                self.grabMouse()
+        elif event.button() == Qt.MouseButton.LeftButton:
+            pad = self._chrome_shadow_pad()
+            y = event.pos().y()
+            # 标题拖拽区：阴影带下方约 30px（避开顶边缩放条）；最大化亦可 pending unsnap
+            top = pad + (0 if self._fixed_resize_blocked() else self.resize_margin)
+            if top <= y < pad + 36:
+                self.try_begin_title_drag_at_global(event.globalPosition().toPoint())
 
     def mouseMoveEvent(self, event):
         """鼠标移动事件，用于窗口拖动和调整大小"""
-        if self.window_state == WindowState.DRAGGING:
-            current_pos = event.globalPosition().toPoint()
-            delta_pos = current_pos - self.drag_start_pos
-            self.move(self.window_start_pos + delta_pos)
-        elif self.window_state == WindowState.RESIZING:
+        global_pos = event.globalPosition().toPoint()
+        if (
+            getattr(self, "_title_drag_armed", False)
+            or self._pending_unsnap
+            or self.window_state == WindowState.DRAGGING
+        ):
+            if self.update_title_drag_at_global(global_pos):
+                return
+        if self.window_state == WindowState.RESIZING:
             self._resize_window(event)
         else:
             self._update_cursor(event.pos())
@@ -277,15 +456,34 @@ class WindowBase(QWidget):
     def mouseReleaseEvent(self, event):
         """鼠标释放事件，结束窗口拖动和调整大小"""
         if event.button() == Qt.MouseButton.LeftButton:
-            self._end_window_interaction()
+            if (
+                getattr(self, "_title_drag_armed", False)
+                or self._pending_unsnap
+                or self.window_state != WindowState.NORMAL
+            ):
+                self.end_title_drag()
+            else:
+                self._end_window_interaction()
 
     def changeEvent(self, event):
         """窗口状态变化事件处理"""
         if event.type() == QEvent.Type.WindowStateChange:
-            self._end_window_interaction()
-            self.update_window_corner_chrome()
-            self._sync_window_chrome_now()
-            self._schedule_chrome_sync()
+            # toggle/enter/leave 已同步 chrome；此处仅补系统态变化（任务栏等）
+            from_toggle = getattr(self, "_chrome_sync_from_toggle", False)
+            self._chrome_sync_from_toggle = False
+            if not from_toggle:
+                self._end_window_interaction()
+                self._cancel_pending_unsnap()
+                self.update_window_corner_chrome()
+                self._sync_window_chrome_now()
+                self._schedule_chrome_sync()
+                schedule_settle = getattr(self, "_schedule_window_layout_settle", None)
+                if callable(schedule_settle):
+                    schedule_settle()
+            else:
+                # 仍结束拖拽/缩放，避免状态残留
+                if self.window_state == WindowState.RESIZING:
+                    self._end_window_interaction()
         super().changeEvent(event)
 
     def event(self, event):
@@ -384,31 +582,63 @@ class WindowBase(QWidget):
         self.setGeometry(new_x, new_y, new_width, new_height)
 
     def paintEvent(self, event):
-        """绘制窗口背景；最大化/全屏时为直角，否则圆角。"""
+        """绘制窗口背景；普通态圆角+投影，最大化/全屏铺满直角。"""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         current_size = self.size()
         radius = self._window_corner_radius()
+        pad = self._chrome_shadow_pad()
         if (
             self.painter_path_cache is None
             or self.cache_size != current_size
             or self._cached_corner_radius != radius
+            or self._cached_shadow_pad != pad
         ):
             self.painter_path_cache = QPainterPath()
-            rect = self.rect()
+            content = self.rect().adjusted(pad, pad, -pad, -pad)
             if radius > 0:
                 self.painter_path_cache.addRoundedRect(
-                    rect.x(), rect.y(), rect.width(), rect.height(), radius, radius
+                    float(content.x()),
+                    float(content.y()),
+                    float(content.width()),
+                    float(content.height()),
+                    float(radius),
+                    float(radius),
                 )
             else:
                 self.painter_path_cache.addRect(
-                    rect.x(), rect.y(), rect.width(), rect.height()
+                    float(content.x()),
+                    float(content.y()),
+                    float(content.width()),
+                    float(content.height()),
                 )
             self.cache_size = current_size
             self._cached_corner_radius = radius
+            self._cached_shadow_pad = pad
 
-        painter.fillPath(self.painter_path_cache, self.palette().brush(self.backgroundRole()))
+        if pad > 0:
+            from utils.chrome_shadow import paint_rounded_drop_shadow
+
+            content = self.rect().adjusted(pad, pad, -pad, -pad)
+            paint_rounded_drop_shadow(
+                painter,
+                QRectF(content),
+                float(radius),
+                self._chrome_shadow_spec(),
+            )
+
+        painter.fillPath(self.painter_path_cache, self._shell_fill_color())
+
+    def _shell_fill_color(self) -> QColor:
+        """主窗壳层填充色：用主题画布令牌，避免透明页透出系统白底。"""
+        try:
+            from utils.design_tokens import color
+            from utils.theme_palette import is_app_dark
+
+            return QColor(color("background", dark=is_app_dark()))
+        except Exception:
+            return QColor(self.palette().color(self.backgroundRole()))
 
     def cleanup(self):
         """

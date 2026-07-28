@@ -1,13 +1,29 @@
 
 class SidebarEventManager:
-    """侧边栏事件管理器（MQTT 工作区）。"""
+    """侧边栏事件管理器（MQTT / Perf / ALM / BI / 测试管理）。"""
 
     def __init__(self, sidebar):
         self.sidebar = sidebar
         self.mqtt_icon_clicked_callback = None
+        self.perf_icon_clicked_callback = None
+        self.alm_icon_clicked_callback = None
+        self.bi_icon_clicked_callback = None
+        self.test_mgmt_icon_clicked_callback = None
 
     def set_mqtt_icon_clicked_callback(self, callback):
         self.mqtt_icon_clicked_callback = callback
+
+    def set_perf_icon_clicked_callback(self, callback):
+        self.perf_icon_clicked_callback = callback
+
+    def set_alm_icon_clicked_callback(self, callback):
+        self.alm_icon_clicked_callback = callback
+
+    def set_bi_icon_clicked_callback(self, callback):
+        self.bi_icon_clicked_callback = callback
+
+    def set_test_mgmt_icon_clicked_callback(self, callback):
+        self.test_mgmt_icon_clicked_callback = callback
 
     @staticmethod
     def _set_visible(widget, visible):
@@ -50,9 +66,52 @@ class SidebarEventManager:
         for button in getattr(tab_manager, "close_buttons", []) or []:
             self._set_visible(button, False)
 
+    def _clear_nav_checked(self) -> None:
+        for attr in ("mqtt_icon", "perf_icon", "alm_icon", "bi_icon", "test_mgmt_icon"):
+            icon = getattr(self.sidebar, attr, None)
+            if icon is not None:
+                icon.setChecked(False)
+
     def on_mqtt_icon_clicked(self, event):
+        self._clear_nav_checked()
         self.sidebar.mqtt_icon.setChecked(True)
         self._apply_mqtt_toolbar(True)
         self._apply_tab_bar()
         if self.mqtt_icon_clicked_callback:
             self.mqtt_icon_clicked_callback()
+
+    def on_perf_icon_clicked(self, event):
+        self._clear_nav_checked()
+        perf = getattr(self.sidebar, "perf_icon", None)
+        if perf is not None:
+            perf.setChecked(True)
+        self._apply_mqtt_toolbar(False)
+        if self.perf_icon_clicked_callback:
+            self.perf_icon_clicked_callback()
+
+    def on_alm_icon_clicked(self, event):
+        self._clear_nav_checked()
+        alm = getattr(self.sidebar, "alm_icon", None)
+        if alm is not None:
+            alm.setChecked(True)
+        self._apply_mqtt_toolbar(False)
+        if self.alm_icon_clicked_callback:
+            self.alm_icon_clicked_callback()
+
+    def on_bi_icon_clicked(self, event):
+        self._clear_nav_checked()
+        bi = getattr(self.sidebar, "bi_icon", None)
+        if bi is not None:
+            bi.setChecked(True)
+        self._apply_mqtt_toolbar(False)
+        if self.bi_icon_clicked_callback:
+            self.bi_icon_clicked_callback()
+
+    def on_test_mgmt_icon_clicked(self, event):
+        self._clear_nav_checked()
+        icon = getattr(self.sidebar, "test_mgmt_icon", None)
+        if icon is not None:
+            icon.setChecked(True)
+        self._apply_mqtt_toolbar(False)
+        if self.test_mgmt_icon_clicked_callback:
+            self.test_mgmt_icon_clicked_callback()

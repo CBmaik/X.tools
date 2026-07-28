@@ -12,11 +12,10 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QVBoxLayout,
 )
 
 from components.dialogs.base_dialog import ModalDialog
-from components.dialogs.dialog_chrome import install_dialog_chrome, wrap_dialog_content
+from components.dialogs.dialog_chrome import wrap_dialog_content
 from utils.style_manager import global_style_manager
 
 
@@ -68,6 +67,9 @@ class FilePickerDialog(ModalDialog):
         else:
             self._file_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self._file_list.itemDoubleClicked.connect(self._on_item_activated)
+        from components.scrollbar_helper import install_custom_scrollbars
+
+        install_custom_scrollbars(self._file_list)
         body_layout.addWidget(self._file_list, 1)
 
         if save_mode:

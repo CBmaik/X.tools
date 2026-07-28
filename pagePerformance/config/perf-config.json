@@ -1,0 +1,14 @@
+{
+  "urls": [
+    "https://example.com"
+  ],
+  "runs": 3,
+  "networkConditions": [
+    "4g"
+  ],
+  "formFactor": "mobile",
+  "lighthouse": true,
+  "trace": true,
+  "openReport": false,
+  "outputDir": "reports"
+}

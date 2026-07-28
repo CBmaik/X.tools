@@ -9,6 +9,8 @@ class MqttEdgeSyncHandler(QObject):
     """MQTT EdgeSync 编排：opt=8 网关确保 + 设备列表下载。"""
 
     file_list_updated = pyqtSignal(str, bool, bool)
+    # tab_title, card_tuples, job_id
+    devices_created = pyqtSignal(str, list, object)
 
     def __init__(self):
         super().__init__()

@@ -22,13 +22,16 @@ DEFAULT_MODEL = "SMGGate"
 GATEWAY_MODEL_OPTIONS = ("SMGGate", "VegaGate", "TitanGate")
 AUTO_DISCOVER_PATH = "/api/iotCloudGateway/v1/edge/autoDiscover"
 
+# 菜单顺序：测试 → 开发 → 预发 → 生产（dict 插入序即展示序）
 GATEWAY_PLATFORM_ADDRESS_OPTIONS = {
-    "https://dev-workbench.chintx.com:443": "开发环境-平台",
     "https://test-workbench.chintx.com:443": "测试环境-平台",
     "https://test-iot-gateway.chintx.com:31191": "测试环境-解决方案",
+    "https://dev-workbench.chintx.com:443": "开发环境-平台",
     "https://test-workbench.chintx.com:30005": "开发环境-解决方案",
     "https://uat-workbench.chintx.com:8443": "预发环境-平台",
     "https://uat-iot-auth.chintx.com:9010": "预发环境-解决方案",
+    "https://iot-gateway.chintx.com:8009": "生产环境-平台",
+    "https://iot-gateway.chintx.com:9010": "生产环境-解决方案",
 }
 
 MANUAL_REGISTER_FIELD_ALIASES: Dict[str, Tuple[str, ...]] = {

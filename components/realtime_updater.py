@@ -380,12 +380,21 @@ class RealtimeUpdater(QObject):
         if not file_path:
             return
         try:
-            batch = self._data_change_notifier.get_last_publish_batch(file_path)
+            from utils.publish_scope import PublishScope
+
+            scope = PublishScope.from_table(self.table)
+            dtype = scope.data_type if scope is not None else "point"
+            batch = self._data_change_notifier.get_last_publish_batch(
+                file_path, data_type=dtype
+            )
         except Exception:
             batch = {}
+            dtype = "point"
         if batch and getattr(self.table, "publish_display_bridge", None) is not None:
             try:
-                self.table.publish_display_bridge._on_publish_batch(file_path, batch)
+                self.table.publish_display_bridge._on_publish_batch(
+                    file_path, batch, dtype
+                )
             except Exception:
                 pass
 

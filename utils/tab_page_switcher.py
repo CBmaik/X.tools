@@ -1,4 +1,3 @@
-import os
 
 from PyQt6.QtWidgets import QWidget
 
@@ -21,10 +20,21 @@ class TabPageSwitcher(QWidget):
             other_page.hide() if show_mqtt_config else other_page.show()
 
     @staticmethod
-    def show_tab_container(page_data):
+    def show_tab_container(page_data, *, animate: bool = False, motion_owner=None):
+        """显示页签容器；可选壳层短淡入（结束后移除 opacity effect）。"""
         tab_container = page_data.get('tab_container')
-        if tab_container:
+        if not tab_container:
+            return
+        if animate:
+            from utils.ui_motion import fade_in_widget
+
             tab_container.show()
+            fade_in_widget(tab_container, owner=motion_owner)
+            return
+        from utils.ui_motion import clear_shell_opacity
+
+        clear_shell_opacity(tab_container)
+        tab_container.show()
 
     @staticmethod
     def restore_current_file_view(page_data, parent):
@@ -100,6 +110,9 @@ class TabPageSwitcher(QWidget):
 
         tab_container = page_data.get('tab_container')
         if tab_container:
+            from utils.ui_motion import clear_shell_opacity
+
+            clear_shell_opacity(tab_container)
             tab_container.hide()
             if page_data.get('tab_container_in_layout'):
                 parent.page_layout.removeWidget(tab_container)
@@ -112,7 +125,18 @@ class TabPageSwitcher(QWidget):
         if tab_index == parent.active_tab_index or not (0 <= tab_index < len(parent.tab_pages)):
             return
 
+        from utils.ui_motion import (
+            cancel_running,
+            note_tab_switch_burst,
+            should_animate_tab_present,
+        )
+
         previous_index = parent.active_tab_index
+        new_page_data = parent.tab_pages[tab_index]
+        already_created = bool(new_page_data.get('pages_created'))
+
+        cancel_running(parent)
+        note_tab_switch_burst()
         self._save_departing_tab(parent, previous_index)
         parent.active_tab_index = tab_index
 
@@ -120,14 +144,22 @@ class TabPageSwitcher(QWidget):
         parent.update_tab_style(previous_index=previous_index)
 
         new_page_data = parent.tab_pages[tab_index]
+        animate = should_animate_tab_present(
+            already_created=already_created,
+            page_data=new_page_data,
+        )
+
+        sync_chrome = getattr(parent, "sync_tab_slide_chrome", None)
+        if callable(sync_chrome):
+            sync_chrome(animated=True)
 
         if 'mqtt_page' in new_page_data:
             self.apply_mqtt_config_visibility(
                 new_page_data, new_page_data.get('is_mqtt_config_showing')
             )
-            self.show_tab_container(new_page_data)
-        else:
-            self.show_tab_container(new_page_data)
+        self.show_tab_container(
+            new_page_data, animate=animate, motion_owner=parent
+        )
 
         parent.update_add_tab_button_visibility()
         tab_title = new_page_data.get('title', '') or ''
@@ -135,6 +167,9 @@ class TabPageSwitcher(QWidget):
         parent.tab_changed.emit(tab_title)
 
         from utils.qt_main_thread import defer_on_main_thread
+        from utils.tab_device_migrator import schedule_tab_migrate
+
+        schedule_tab_migrate(tab_title)
 
         def _deferred_tab_storage_sync() -> None:
             from utils.db_manager import global_db_manager
@@ -176,6 +211,7 @@ class TabPageSwitcher(QWidget):
 
         from utils.log.update.log_update_manager import LogUpdateManager
         from utils.mqtt.mqtt_status_manager import MqttStatusManager
+        from utils.tab_device_migrator import schedule_tab_migrate
 
         main_window = getattr(parent, "main_window", None)
         if main_window is not None:
@@ -187,6 +223,11 @@ class TabPageSwitcher(QWidget):
                 parent.active_tab_index,
                 workspace_visible=True,
             )
+
+        # 后台按需迁移，避免页签切换主线程卡住
+        page_data = parent.tab_pages[parent.active_tab_index] if parent.tab_pages else None
+        if page_data:
+            schedule_tab_migrate(page_data.get("title") or "")
 
         self._wire_add_tab_button(parent)
 

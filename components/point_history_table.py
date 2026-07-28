@@ -1,4 +1,3 @@
-from datetime import datetime
 
 from PyQt6.QtWidgets import (
     QTableView,
@@ -20,15 +19,26 @@ from utils.async_task import global_task_manager
 
 
 class PointHistoryTable(QWidget):
-    """测点历史数据表格组件"""
+    """测点/事件历史数据表格组件（按 data_type 分区读取）。"""
 
-    def __init__(self, parent=None, tab_title=None, file_name=None, point_key=None, point_name=None):
+    def __init__(
+        self,
+        parent=None,
+        tab_title=None,
+        file_name=None,
+        point_key=None,
+        point_name=None,
+        data_type="point",
+    ):
         super().__init__(parent)
         self.parent = parent
         self.tab_title = tab_title
         self.file_name = file_name
         self.point_key = point_key
         self.point_name = point_name
+        from utils.publish_scope import normalize_publish_data_type
+
+        self.data_type = normalize_publish_data_type(data_type)
 
         self.search_text = ""
         self.start_time = None
@@ -155,19 +165,9 @@ class PointHistoryTable(QWidget):
 
     @staticmethod
     def format_timestamp(timestamp):
-        if not timestamp:
-            return ""
+        from components.common.data_formatter import format_timestamp
 
-        try:
-            if isinstance(timestamp, str):
-                ts = float(timestamp.strip())
-            else:
-                ts = float(timestamp)
-            if ts > 10**12:
-                ts = ts / 1000.0
-            return datetime.fromtimestamp(ts).strftime("%m-%d %H:%M:%S")
-        except Exception:
-            return ""
+        return format_timestamp(timestamp)
 
     def load_history_data_async(self):
         self._expected_key = (
@@ -177,6 +177,7 @@ class PointHistoryTable(QWidget):
             self.search_text or "",
             self.start_time,
             self.end_time,
+            self.data_type,
         )
         self._full_series = None
 
@@ -193,6 +194,7 @@ class PointHistoryTable(QWidget):
             self.search_text,
             self.start_time,
             self.end_time,
+            data_type=self.data_type,
         )
 
     def set_search_text(self, search_text):

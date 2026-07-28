@@ -6,7 +6,6 @@ import os
 import threading
 from collections import OrderedDict
 
-from utils.logger import global_logger as logger
 from utils.tab_device_listing import device_path_exists
 from utils.tab_device_paths import get_logical_device_path
 from utils.tab_device_service import TabDeviceService

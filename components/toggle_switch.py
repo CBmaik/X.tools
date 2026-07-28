@@ -1,10 +1,12 @@
 from PyQt6.QtWidgets import QWidget
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush
 from utils.style_manager import global_style_manager
 
 class ToggleSwitch(QWidget):
     """现代化椭圆形开关按钮组件"""
+
+    state_changed = pyqtSignal(bool)
     
     def __init__(self, parent=None, style_category="toggle_switch", style_name="default"):
         super().__init__(parent)
@@ -149,7 +151,3 @@ class ToggleSwitch(QWidget):
         painter.setBrush(QBrush(highlight_color))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(int(highlight_x), int(highlight_y), int(highlight_radius), int(highlight_radius))
-    
-    # 定义状态变化信号
-    from PyQt6.QtCore import pyqtSignal
-    state_changed = pyqtSignal(bool)

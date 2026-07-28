@@ -1,4 +1,4 @@
-"""发布数据读写统一身份（tab + file_name + logical_path）。"""
+"""发布数据读写统一身份（tab + file_name + logical_path + data_type）。"""
 
 from __future__ import annotations
 
@@ -11,15 +11,28 @@ from utils.tab_device_paths import normalize_device_file_name
 if TYPE_CHECKING:
     from utils.tab_publish_store import TabPublishStore
 
+_VALID_DATA_TYPES = frozenset({"point", "event", "service"})
+
+
+def normalize_publish_data_type(data_type: str | None) -> str:
+    value = str(data_type or "point").strip().lower()
+    return value if value in _VALID_DATA_TYPES else "point"
+
 
 @dataclass(frozen=True)
 class PublishScope:
     tab_title: str
     file_name: str
     logical_path: str
+    data_type: str = "point"
 
     @classmethod
-    def from_parts(cls, tab_title: str, file_name: str) -> PublishScope:
+    def from_parts(
+        cls,
+        tab_title: str,
+        file_name: str,
+        data_type: str = "point",
+    ) -> PublishScope:
         tab = str(tab_title or "").strip()
         fn = normalize_device_file_name(file_name)
         from utils.path_manager import global_path_manager
@@ -30,7 +43,12 @@ class PublishScope:
             if tab and fn
             else ""
         )
-        return cls(tab_title=tab, file_name=fn, logical_path=logical)
+        return cls(
+            tab_title=tab,
+            file_name=fn,
+            logical_path=logical,
+            data_type=normalize_publish_data_type(data_type),
+        )
 
     @classmethod
     def from_table(cls, table) -> PublishScope | None:
@@ -42,13 +60,22 @@ class PublishScope:
                 file_name = os.path.basename(file_path)
         if not tab_title or not file_name:
             return None
-        scope = cls.from_parts(tab_title, file_name)
+
+        if getattr(table, "is_event_data", False):
+            data_type = "event"
+        elif getattr(table, "is_service_data", False):
+            data_type = "service"
+        else:
+            data_type = "point"
+
+        scope = cls.from_parts(tab_title, file_name, data_type=data_type)
         file_path = getattr(table, "file_path", None)
         if file_path:
             return cls(
                 tab_title=scope.tab_title,
                 file_name=scope.file_name,
                 logical_path=os.path.normpath(file_path),
+                data_type=scope.data_type,
             )
         return scope
 

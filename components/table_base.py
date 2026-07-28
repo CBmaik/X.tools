@@ -28,6 +28,11 @@ class TableBase(PointsTableView):
         self.setHorizontalScrollBar(self._custom_horizontal_scrollbar)
         self._viewport_scrollbar_hover_filter = True
         self.viewport().installEventFilter(self)
+        try:
+            self.verticalScrollBar().valueChanged.connect(self._dismiss_table_cell_tooltip)
+            self.horizontalScrollBar().valueChanged.connect(self._dismiss_table_cell_tooltip)
+        except (RuntimeError, TypeError):
+            pass
 
     def eventFilter(self, obj, event):
         if getattr(self, "_viewport_scrollbar_hover_filter", False) and obj is self.viewport():
@@ -94,7 +99,7 @@ class TableBase(PointsTableView):
     def set_row_heights(self, height=40):
         self.table_core.set_row_heights(height)
 
-    def set_action_column_width(self, width=170):
+    def set_action_column_width(self, width=None):
         self.table_core.set_action_column_width(width)
 
     def cleanup(self):

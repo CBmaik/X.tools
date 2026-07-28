@@ -1,7 +1,5 @@
 from utils.file_handler import global_file_handler
-from utils.config_manager import global_config_manager
 from utils.path_manager import global_path_manager
-from utils.folder_manager import global_folder_manager
 from utils.logger import global_logger
 import os
 
@@ -137,7 +135,10 @@ class FileHandlingAbstract:
             return 0, 0, 0, "", "", 1
     
     def copy_file(self, file_name, on_complete=None):
-        """复制文件；GUI 线程走异步复制。"""
+        """复制文件；GUI 线程走异步复制。
+
+        on_complete(success, source_file_name, new_path)
+        """
         try:
             tab_folder = self.get_tab_folder()
             source_file_path = os.path.join(tab_folder, file_name)
@@ -146,16 +147,18 @@ class FileHandlingAbstract:
             if is_main_thread():
                 return self._copy_file_async(source_file_path, file_name, on_complete)
 
-            success = global_file_handler.copy_file(source_file_path)
+            from utils.generic_file_handler import GenericFileHandler
+
+            success, new_path = GenericFileHandler.copy_file_impl(source_file_path)
             if success:
                 self._after_copy_success(source_file_path, file_name)
             if on_complete:
-                on_complete(success, file_name)
+                on_complete(success, file_name, new_path or "")
             return success
         except Exception as e:
             global_logger.error(f"复制文件失败: {file_name}, 错误: {e}")
             if on_complete:
-                on_complete(False, file_name)
+                on_complete(False, file_name, "")
             return False
 
     def _copy_file_async(self, source_file_path, file_name, on_complete=None):
@@ -164,14 +167,27 @@ class FileHandlingAbstract:
 
         if not hasattr(self, '_copy_signal') or self._copy_signal is None:
             self._copy_signal = FileCopySignal()
-            self._copy_signal.copy_completed.connect(
-                lambda ok, new_path, msg: self._on_copy_completed(
-                    ok, new_path, msg, source_file_path, file_name, on_complete
-                )
-            )
+            self._copy_signal.copy_completed.connect(self._on_copy_signal)
 
+        self._pending_copy = {
+            "source_file_path": source_file_path,
+            "file_name": file_name,
+            "on_complete": on_complete,
+        }
         global_task_manager.submit_task(FileCopyTask(self._copy_signal, source_file_path))
         return True
+
+    def _on_copy_signal(self, success, new_path, message):
+        pending = getattr(self, "_pending_copy", None) or {}
+        self._pending_copy = None
+        self._on_copy_completed(
+            success,
+            new_path,
+            message,
+            pending.get("source_file_path", ""),
+            pending.get("file_name", ""),
+            pending.get("on_complete"),
+        )
 
     def _on_copy_completed(self, success, new_path, message, source_file_path, file_name, on_complete):
         if success:
@@ -181,7 +197,7 @@ class FileHandlingAbstract:
                 f"复制失败: {message or file_name}", status="error", duration=3000
             )
         if on_complete:
-            on_complete(success, file_name)
+            on_complete(success, file_name, new_path or "")
 
     def _after_copy_success(self, source_file_path, file_name):
         from utils.file_info_cache import global_file_info_cache
@@ -221,13 +237,19 @@ class FileHandlingAbstract:
 
                 if is_gateway_device_file(self.tab_title, file_name):
                     clear_gateway_device_file(self.tab_title)
+                try:
+                    from utils.card_avatar_store import remove_card_avatar
+
+                    remove_card_avatar(self.tab_title, file_name)
+                except Exception:
+                    pass
                 global_logger.info(f"文件删除成功: {file_name}")
-            
+
             return success
         except Exception as e:
             global_logger.error(f"删除文件失败: {file_name}, 错误: {e}")
             return False
-    
+
     def toggle_file_disable(self, file_name, disable):
         """切换文件禁用状态（增强版：返回成功/失败状态）"""
         try:
@@ -313,6 +335,14 @@ class FileHandlingAbstract:
                 from utils.disabled_files_store import rename_disabled_file
 
                 rename_disabled_file(
+                    self.tab_title,
+                    old_file_name,
+                    os.path.basename(new_file_path),
+                )
+
+                from utils.card_avatar_store import rename_card_avatar
+
+                rename_card_avatar(
                     self.tab_title,
                     old_file_name,
                     os.path.basename(new_file_path),

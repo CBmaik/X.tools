@@ -1,12 +1,15 @@
 import paho.mqtt.client as mqtt
-import sys
 import time
 import random
 import threading
 from PyQt6.QtCore import pyqtSignal, pyqtSlot, QTimer, QThread, Qt
 from .mqtt_enums import MqttConnectionStatus
 from utils.base_classes import BaseConnectionManager
-from utils.mqtt_engine.performance_config import publish_inflight, publish_max_queued
+from utils.mqtt_engine.performance_config import (
+    mqtt_keepalive_sec,
+    publish_inflight,
+    publish_max_queued,
+)
 from utils.mqtt_engine.publish_queue import MqttPublishQueue
 from utils.mqtt_engine.qos_policy import connection_pool_enabled, mqtt_clean_session
 from utils.mqtt_engine.connection_pool import global_connection_pool
@@ -135,6 +138,80 @@ class MqttConnectionManager(BaseConnectionManager):
             and not self._is_stopped()
         )
 
+    def _disconnect_session_summary_fields(self) -> dict:
+        """断线前会话与 publish 队列观测快照（供 rc=7 等根因分析）。"""
+        now = time.time()
+        session_sec = None
+        if self.connection_start_time is not None:
+            session_sec = round(now - self.connection_start_time, 1)
+
+        stats: dict = {}
+        if getattr(self, "publish_queue", None):
+            try:
+                stats = self.publish_queue.get_stats()
+            except Exception:
+                stats = {}
+
+        health: dict = {}
+        try:
+            from utils.mqtt_engine.publish_backpressure import publish_wire_health_snapshot
+
+            health = publish_wire_health_snapshot(queue_stats=stats or None)
+        except Exception:
+            pass
+
+        last_wire_sec_ago = None
+        last_publish = stats.get("last_publish") or {}
+        last_ts = last_publish.get("ts")
+        if last_ts:
+            last_wire_sec_ago = round(now - float(last_ts), 1)
+        else:
+            parent = self.parent()
+            publish_mgr = getattr(parent, "publish_manager", None) if parent else None
+            last_publish_time = getattr(publish_mgr, "last_publish_time", 0) if publish_mgr else 0
+            if last_publish_time and last_publish_time > 0:
+                last_wire_sec_ago = round(now - float(last_publish_time), 1)
+
+        is_publishing = None
+        parent = self.parent()
+        if parent is not None:
+            publish_mgr = getattr(parent, "publish_manager", None)
+            if publish_mgr is not None:
+                is_publishing = getattr(publish_mgr, "is_publishing", None)
+
+        return {
+            "session_sec": session_sec,
+            "wire_success_count": stats.get("wire_success_count"),
+            "queue_depth": stats.get("queue_depth"),
+            "pending": stats.get("pending"),
+            "backlog_ratio": stats.get("backlog_ratio"),
+            "publish_tier": health.get("publish_tier"),
+            "wire_mps": stats.get("wire_msgs_per_sec"),
+            "last_wire_sec_ago": last_wire_sec_ago,
+            "is_publishing": is_publishing,
+        }
+
+    def _log_disconnect_session_summary(self, rc: int) -> None:
+        """INFO 级断线会话摘要：区分 rate limit / keepalive / 调度空窗。"""
+        try:
+            fields = self._disconnect_session_summary_fields()
+            logger.info(
+                f"MQTT断线会话摘要 rc={rc} client_id={self.client_id} "
+                f"session_sec={fields.get('session_sec')} "
+                f"wire_success={fields.get('wire_success_count')} "
+                f"queue_depth={fields.get('queue_depth')} "
+                f"pending={fields.get('pending')} "
+                f"backlog_ratio={fields.get('backlog_ratio')} "
+                f"tier={fields.get('publish_tier')} "
+                f"wire_mps={fields.get('wire_mps')} "
+                f"last_wire_sec_ago={fields.get('last_wire_sec_ago')} "
+                f"is_publishing={fields.get('is_publishing')}"
+            )
+        except Exception as e:
+            logger.debug(
+                f"断线会话摘要失败: {e}，客户端ID: {self.client_id}"
+            )
+
     def _record_fault_disconnect(self) -> int:
         """记录异常断线并返回 60s 窗口内次数。"""
         now = time.time()
@@ -174,6 +251,9 @@ class MqttConnectionManager(BaseConnectionManager):
                 logger.debug(f"清空 publish 队列失败: {e}，客户端ID: {self.client_id}")
             try:
                 self.publish_queue.set_client(None)
+                logger.info(
+                    f"Broker 异常断线，publish 队列已 detach，客户端ID: {self.client_id}"
+                )
             except Exception as e:
                 logger.debug(f"Broker 异常断线后 detach publish 队列失败: {e}，客户端ID: {self.client_id}")
         try:
@@ -447,10 +527,14 @@ class MqttConnectionManager(BaseConnectionManager):
 
                 self._connect_wire_pending = True
                 # 异步连接
+                keepalive = mqtt_keepalive_sec()
                 self.client.connect_async(
-                    self.config['server'], 
-                    port, 
-                    60
+                    self.config['server'],
+                    port,
+                    keepalive,
+                )
+                logger.debug(
+                    f"connect_async keepalive={keepalive}s，客户端ID: {self.client_id}"
                 )
                 
                 # 启动连接超时计时器
@@ -844,6 +928,17 @@ class MqttConnectionManager(BaseConnectionManager):
             self._stop_reconnect()
             self.reset_counts()
             self._update_status(MqttConnectionStatus.CONNECTED)
+            if self.client and self.publish_queue:
+                try:
+                    self.publish_queue.set_client(self.client)
+                    logger.info(
+                        f"重连后已恢复 publish 队列绑定，客户端ID: {self.client_id}"
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"重连后恢复 publish 队列绑定失败: {e}，"
+                        f"客户端ID: {self.client_id}"
+                    )
             self.connected.emit(self.client_id)
         except Exception as e:
             logger.error(f"连接成功后续处理失败: {e}，客户端ID: {self.client_id}", exc_info=True)
@@ -875,6 +970,9 @@ class MqttConnectionManager(BaseConnectionManager):
                 disconnect_reason = f"其他错误 ({rc})"
             
             logger.info(f"MQTT断开连接，客户端ID: {self.client_id}，错误代码: {rc}，原因: {disconnect_reason}")
+
+            if rc != 0:
+                self._log_disconnect_session_summary(rc)
 
             if rc != 0 and self.user_wants_session and not self.is_manual_disconnect:
                 self._handle_broker_fault_disconnect(client, rc)

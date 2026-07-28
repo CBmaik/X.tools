@@ -55,6 +55,8 @@ class ConnectionPool:
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA busy_timeout=15000")
             conn.execute("PRAGMA wal_autocheckpoint=1000")
+            # 启用外键，删除 devices 时级联清理 points 等子表，避免孤儿行导致复制冲突
+            conn.execute("PRAGMA foreign_keys=ON")
         except Exception as e:
             global_logger.warning(f"设置 SQLite PRAGMA 失败: {e}")
 

@@ -16,7 +16,7 @@ point_batch_size: '50'
 port: 2883
 publish_control:
   decimal_place: '2'
-  incremental_value: 14.1
+  incremental_value: 29.1
   interval: '60'
   publish_mode: 自动
   step_size: '0.1'

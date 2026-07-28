@@ -1,17 +1,21 @@
 import json
 import time
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QWidget
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget
 from PyQt6.QtCore import Qt, QTimer
+from components.custom_scroll_area import CustomScrollArea
 from components.dialogs.dialog_chrome import DialogHeaderBar, apply_frameless_dialog_flags
+from components.dialogs.rounded_dialog_shell import RoundedDialogShellMixin
 from utils.style_manager import global_style_manager
 from utils.theme_palette import surface_primary
 
-class MqttMessagePopup(QDialog):
+class MqttMessagePopup(RoundedDialogShellMixin, QDialog):
     """
     MQTT消息弹窗组件
     用于显示MQTT订阅消息，10秒后自动关闭
     支持消息队列、非阻塞显示、滚动内容、动态大小
     """
+
+    shell_fill_token = "background"
     
     # 静态消息队列管理
     message_queue = []
@@ -112,7 +116,7 @@ class MqttMessagePopup(QDialog):
         content_layout.addLayout(meta_layout)
         
         # 创建内容滚动区域
-        self._scroll_area = QScrollArea(self._content_container)
+        self._scroll_area = CustomScrollArea(self._content_container)
         self._scroll_area.setWidgetResizable(True)
         bg = surface_primary()
         self._scroll_area.setStyleSheet(f"""
@@ -185,7 +189,7 @@ class MqttMessagePopup(QDialog):
                 }}
             """)
         for label in self.findChildren(QLabel):
-            name = label.objectName()
+            label.objectName()
             if label is getattr(self, 'countdown_label', None):
                 label.setStyleSheet(sm.get_style('mqtt_message_popup', 'countdown'))
             elif '主题:' in label.text() or '时间:' in label.text():

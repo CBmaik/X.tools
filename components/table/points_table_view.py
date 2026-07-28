@@ -3,10 +3,9 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Tuple
 
-from PyQt6.QtCore import QPoint, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QMouseEvent
+from PyQt6.QtCore import QPoint, Qt, QTimer, pyqtSignal, QEvent
+from PyQt6.QtGui import QBrush, QMouseEvent, QHelpEvent
 from PyQt6.QtWidgets import (
-    QApplication,
     QAbstractItemView,
     QTableView,
     QTableWidgetItem,
@@ -29,8 +28,6 @@ class PointsTableView(QTableView):
         self._cell_widgets: Dict[Tuple[int, int], QWidget] = {}
         self._action_sync_rows: set[int] = set()
         self._scroll_handler_connected = False
-        from components.table.viewport_prefetch_coordinator import ViewportPrefetchCoordinator
-        self._viewport_prefetch = ViewportPrefetchCoordinator(self)
 
         self.setShowGrid(False)
         self.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
@@ -38,11 +35,61 @@ class PointsTableView(QTableView):
         self.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self._publish_value_hand_cursor = False
 
         self.clicked.connect(self._emit_cell_clicked)
         self.doubleClicked.connect(self._emit_cell_double_clicked)
         
         # 列宽变化信号由 PointsTableCore 统一处理，避免重复连接
+
+    @staticmethod
+    def _dismiss_table_cell_tooltip(*_args) -> None:
+        from utils.rounded_tooltip import dismiss_table_cell_tooltip
+        dismiss_table_cell_tooltip()
+
+    def _update_publish_value_cursor(self, pos: QPoint) -> None:
+        want_hand = self._is_publish_value_link_at(pos)
+        if want_hand == self._publish_value_hand_cursor:
+            return
+        self._publish_value_hand_cursor = want_hand
+        if want_hand:
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+
+    def viewportEvent(self, event) -> bool:
+        if event.type() == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
+            self._update_publish_value_cursor(event.pos())
+        if event.type() == QEvent.Type.ToolTip and isinstance(event, QHelpEvent):
+            from utils.rounded_tooltip import (
+                dismiss_table_cell_tooltip,
+                show_table_cell_tooltip,
+            )
+            index = self.indexAt(event.pos())
+            if not index.isValid():
+                dismiss_table_cell_tooltip()
+                return True
+            model = self.model()
+            if model is None:
+                dismiss_table_cell_tooltip()
+                return True
+            text = model.data(index, Qt.ItemDataRole.ToolTipRole)
+            if not text:
+                dismiss_table_cell_tooltip()
+                return True
+            show_table_cell_tooltip(
+                self.viewport(),
+                str(text),
+                self.visualRect(index),
+            )
+            return True
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.Wheel):
+            self._dismiss_table_cell_tooltip()
+            if event.type() == QEvent.Type.Leave and self._publish_value_hand_cursor:
+                self._publish_value_hand_cursor = False
+                self.viewport().unsetCursor()
+        return super().viewportEvent(event)
 
     @staticmethod
     def _is_widget_alive(widget) -> bool:
@@ -59,9 +106,6 @@ class PointsTableView(QTableView):
                 return False
 
     def attach_model(self, model) -> None:
-        if self.points_model is not model:
-            if hasattr(self, "_viewport_prefetch") and self._viewport_prefetch is not None:
-                self._viewport_prefetch.invalidate()
         if self.points_model is not None:
             try:
                 self.points_model.modelAboutToBeReset.disconnect(self._on_model_about_to_reset)
@@ -75,8 +119,6 @@ class PointsTableView(QTableView):
         """Model reset 会销毁 indexWidget，须同步丢弃 compat 缓存引用。"""
         self._cell_widgets.clear()
         self._action_sync_rows.clear()
-        if hasattr(self, '_viewport_prefetch') and self._viewport_prefetch is not None:
-            self._viewport_prefetch.invalidate()
 
     # ------------------------------------------------------------------ legacy API
     def rowCount(self) -> int:
@@ -302,19 +344,92 @@ class PointsTableView(QTableView):
 
     def _action_column_index(self) -> int:
         if getattr(self, 'is_event_data', False):
-            return 9
+            return 10
         if getattr(self, 'is_service_data', False):
-            return 8
-        return 7
+            return 12
+        return 9
+
+    def _event_started_column_index(self) -> int:
+        """事件表「是否发布」列；非事件返回 -1。"""
+        if getattr(self, 'is_event_data', False):
+            return 9
+        return -1
+
+    def _get_action_table(self):
+        """Return the action column table (dual-table mode) or self (single-table)."""
+        at = getattr(self, '_action_table', None)
+        if at is not None:
+            try:
+                from sip import isdeleted
+                if not isdeleted(at):
+                    return at
+            except ImportError:
+                try:
+                    at.objectName()
+                    return at
+                except RuntimeError:
+                    pass
+        return self
+
+    def set_action_widget(self, row: int, widget, _retry_count: int = 0) -> None:
+        """Set action column widget, routing to action_table in dual-table mode."""
+        _MAX_RETRIES = 3
+        action_col = self._action_column_index()
+        target = self._get_action_table()
+        if target is self:
+            self.setCellWidget(row, action_col, widget)
+        else:
+            m = self.points_model if self.points_model is not None else self.model()
+            if m is None:
+                return
+            idx = m.index(row, action_col)
+            if not idx.isValid():
+                if widget is not None and _retry_count < _MAX_RETRIES:
+                    delay = (0, 50, 150)[_retry_count] if _retry_count < 3 else 150
+                    QTimer.singleShot(
+                        delay,
+                        lambda r=row, w=widget, c=_retry_count: self.set_action_widget(r, w, c + 1),
+                    )
+                return
+            if widget is None:
+                try:
+                    target.setIndexWidget(idx, None)
+                except RuntimeError:
+                    pass
+                self._cell_widgets.pop((row, action_col), None)
+            else:
+                try:
+                    target.setIndexWidget(idx, widget)
+                    widget.show()
+                    target.viewport().update()
+                except RuntimeError:
+                    return
+                self._cell_widgets[(row, action_col)] = widget
+
+    def get_action_widget(self, row: int):
+        """Get action column widget from action_table or self."""
+        action_col = self._action_column_index()
+        target = self._get_action_table()
+        if target is self:
+            return self.cellWidget(row, action_col)
+        m = self.points_model if self.points_model is not None else self.model()
+        if m is None:
+            return None
+        idx = m.index(row, action_col)
+        if not idx.isValid():
+            return None
+        try:
+            return target.indexWidget(idx)
+        except RuntimeError:
+            return None
 
     def clear_stale_action_widgets(self, top_row: int, bottom_row: int) -> None:
         """清除视口内操作列 widget，避免搜索/模型重置后残留引用阻止重建。"""
         if top_row > bottom_row:
             return
-        action_col = self._action_column_index()
         for row in range(top_row, bottom_row + 1):
             try:
-                self.setCellWidget(row, action_col, None)
+                self.set_action_widget(row, None)
             except RuntimeError:
                 break
 
@@ -344,15 +459,32 @@ class PointsTableView(QTableView):
             total = self.get_display_row_count()
         else:
             total = getattr(self, 'total_rows', 0)
+        editing_rows = getattr(self, 'editing_rows', set())
+        btn_mgr = getattr(self, 'button_manager', None)
+        if btn_mgr is None:
+            edit_mgr = getattr(self, 'edit_mode_manager', None)
+            btn_mgr = getattr(edit_mgr, 'button_manager', None) if edit_mgr is not None else None
         for row in range(top_row, bottom_row + 1):
             if row >= total:
                 continue
-            if row in getattr(self, 'editing_rows', set()):
-                continue
             try:
-                ui.ensure_action_buttons(row, force=force)
+                if row in editing_rows:
+                    ui.ensure_action_buttons(row, force=True)
+                    if btn_mgr is not None and hasattr(btn_mgr, 'update_buttons_to_edit_mode'):
+                        btn_mgr.update_buttons_to_edit_mode(row)
+                else:
+                    ui.ensure_action_buttons(row, force=force)
+                if hasattr(ui, 'ensure_event_started_switch'):
+                    ui.ensure_event_started_switch(row, force=force)
             except RuntimeError:
                 continue
+
+        # 双表 rebuild / modelReset 后末尾行「+」常被清掉且不在 data-row 同步范围内
+        if hasattr(ui, 'ensure_add_button_row'):
+            try:
+                ui.ensure_add_button_row()
+            except RuntimeError:
+                pass
 
     def sync_viewport_content(
         self,
@@ -418,6 +550,28 @@ class PointsTableView(QTableView):
     def _emit_cell_double_clicked(self, index) -> None:
         if index.isValid():
             self.cellDoubleClicked.emit(index.row(), index.column())
+
+    def _publish_value_column_index(self) -> int | None:
+        model = self.points_model
+        if model is None:
+            return None
+        getter = getattr(model, "_publish_column_indices", None)
+        if not callable(getter):
+            return None
+        cols = getter()
+        if not cols:
+            return None
+        return cols[0]
+
+    def _is_publish_value_link_at(self, pos: QPoint) -> bool:
+        """任意 UserRole=hyperlink 的单元格显示手型光标（发布值、事件输出测点等）。"""
+        idx = self.indexAt(pos)
+        if not idx.isValid():
+            return False
+        model = self.model()
+        if model is None:
+            return False
+        return model.data(idx, Qt.ItemDataRole.UserRole) == "hyperlink"
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         idx = self.indexAt(event.pos())

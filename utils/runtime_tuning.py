@@ -158,13 +158,6 @@ def realtime_merge_window_ms(default: int = 78) -> int:
     return _adaptive_ms(default, level1=88, level2=96, min_value=16)
 
 
-def viewport_prefetch_debounce_ms(default: int = 44) -> int:
-    value = _int_env("TABLE_VIEWPORT_PREFETCH_DEBOUNCE_MS")
-    if value is not None:
-        return max(8, value)
-    return _adaptive_ms(default, level1=52, level2=60, min_value=8)
-
-
 def main_window_resize_throttle_ms(default: int = 88) -> int:
     value = _int_env("MAIN_WINDOW_RESIZE_THROTTLE_MS")
     if value is not None:
@@ -203,7 +196,7 @@ def mqtt_publish_point_batch_size(default: int = 64) -> int:
     return max(10, value) if value is not None else default
 
 
-def mqtt_publish_max_devs_per_message(default: int = 1) -> int:
+def mqtt_publish_max_devs_per_message(default: int = 2) -> int:
     value = _int_env("MQTT_PUBLISH_MAX_DEVS_PER_MESSAGE")
     if value is not None:
         return max(1, value)
@@ -243,6 +236,26 @@ def opt8_progress_refresh_interval_ms(device_count: int = 0, default: int = 1500
     if device_count >= 30:
         return max(default, 2000)
     return default
+
+
+def opt8_create_batch_size(default: int = 16) -> int:
+    """opt=8 A1 每批向 UI 发射 devices_created 的设备数。"""
+    value = _int_env("OPT8_CREATE_BATCH_SIZE")
+    return max(1, value) if value is not None else default
+
+
+def opt8_ui_append_per_frame(default: int = 8) -> int:
+    """opt=8 主线程每 16ms 最多追加的设备卡片数。"""
+    value = _int_env("OPT8_UI_APPEND_PER_FRAME")
+    return max(1, value) if value is not None else default
+
+
+def opt8_filepath_concurrency(default: int = 1) -> int:
+    """opt=8 A2 filePath 灌模型并发数（上限 2）。"""
+    value = _int_env("OPT8_FILEPATH_CONCURRENCY")
+    if value is not None:
+        return max(1, min(2, value))
+    return max(1, min(2, default))
 
 
 def publish_display_flush_interval_ms(default: int = 120) -> int:

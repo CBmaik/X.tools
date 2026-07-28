@@ -134,6 +134,12 @@ def _apply_widget_theme(widget: QWidget, ctx) -> None:
         if isinstance(widget, QLineEdit):
             if widget.property("_theme_style_key") == "inline_search_field":
                 widget.setStyleSheet(ctx.inline_search_style)
+                try:
+                    from components.common.inline_search_field import refresh_inline_search_field
+
+                    refresh_inline_search_field(widget)
+                except Exception:
+                    pass
             return
 
         if isinstance(widget, QPushButton) and widget.text().strip() == "+":

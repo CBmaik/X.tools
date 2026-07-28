@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from typing import Iterator, List, Optional
+from typing import Iterator, Optional
 
 from utils.db_connection_pool import ConnectionPool
 from utils.logger import global_logger
@@ -16,8 +16,9 @@ from utils.path_manager import global_path_manager
 from utils.tab_device_paths import normalize_device_file_name
 from utils.tab_publish_paths import get_tab_publish_db_path
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 POOL_MAX_CONNECTIONS = 3
+_POINT_LATEST_PK = ("file_name", "data_type", "point_key")
 
 _FREELIST_RATIO_THRESHOLD = 0.20
 _MIN_RECLAIM_BYTES = 5 * 1024 * 1024
@@ -96,8 +97,10 @@ class TabPublishStore:
             if not conn:
                 raise RuntimeError(f"无法初始化 Tab 发布库: {self.db_path}")
             try:
-                self._init_schema(conn)
+                schema_ok = self._init_schema(conn)
                 conn.commit()
+                if not schema_ok:
+                    raise RuntimeError(f"Tab 发布库 schema 修复失败: {self.db_path}")
                 self._schema_ready = True
             finally:
                 pool.return_connection(conn)
@@ -116,7 +119,164 @@ class TabPublishStore:
             pool.return_connection(conn)
 
     @staticmethod
-    def _init_schema(conn: sqlite3.Connection) -> None:
+    def _table_columns(cursor, table_name: str) -> list[str]:
+        cursor.execute(f"PRAGMA table_info({table_name})")
+        return [col[1] for col in cursor.fetchall()]
+
+    @staticmethod
+    def _primary_key_columns(cursor, table_name: str) -> list[str]:
+        cursor.execute(f"PRAGMA index_list({table_name})")
+        for idx in cursor.fetchall():
+            # (seq, name, unique, origin, partial)
+            if len(idx) >= 4 and idx[3] == "pk":
+                cursor.execute(f"PRAGMA index_info({idx[1]})")
+                infos = sorted(cursor.fetchall(), key=lambda row: row[0])
+                return [info[2] for info in infos]
+        cursor.execute(f"PRAGMA table_info({table_name})")
+        pk_cols = sorted(
+            ((col[5], col[1]) for col in cursor.fetchall() if col[5] > 0),
+            key=lambda item: item[0],
+        )
+        return [name for _, name in pk_cols]
+
+    @staticmethod
+    def _point_latest_needs_rebuild(cursor) -> bool:
+        columns = TabPublishStore._table_columns(cursor, "point_latest")
+        if not columns:
+            return False
+        if "data_type" not in columns:
+            return True
+        return tuple(TabPublishStore._primary_key_columns(cursor, "point_latest")) != _POINT_LATEST_PK
+
+    @staticmethod
+    def _point_history_needs_rebuild(cursor) -> bool:
+        columns = TabPublishStore._table_columns(cursor, "point_history")
+        if not columns:
+            return False
+        return "data_type" not in columns
+
+    @staticmethod
+    def _rebuild_point_latest(cursor) -> None:
+        columns = TabPublishStore._table_columns(cursor, "point_latest")
+        has_data_type = "data_type" in columns
+        cursor.execute("ALTER TABLE point_latest RENAME TO point_latest_old")
+        cursor.execute(
+            """
+            CREATE TABLE point_latest (
+                file_name TEXT NOT NULL,
+                data_type TEXT NOT NULL DEFAULT 'point',
+                point_key TEXT NOT NULL,
+                publish_val TEXT NOT NULL DEFAULT '',
+                ts INTEGER NOT NULL DEFAULT 0,
+                message_id INTEGER,
+                PRIMARY KEY (file_name, data_type, point_key)
+            )
+            """
+        )
+        if has_data_type:
+            cursor.execute(
+                """
+                INSERT INTO point_latest (
+                    file_name, data_type, point_key, publish_val, ts, message_id
+                )
+                SELECT
+                    file_name,
+                    COALESCE(NULLIF(data_type, ''), 'point'),
+                    point_key,
+                    publish_val,
+                    ts,
+                    message_id
+                FROM point_latest_old
+                """
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO point_latest (
+                    file_name, data_type, point_key, publish_val, ts, message_id
+                )
+                SELECT file_name, 'point', point_key, publish_val, ts, message_id
+                FROM point_latest_old
+                """
+            )
+        cursor.execute("DROP INDEX IF EXISTS idx_point_latest_file")
+        cursor.execute(
+            "CREATE INDEX idx_point_latest_file ON point_latest (file_name, data_type)"
+        )
+        cursor.execute("DROP TABLE point_latest_old")
+
+    @staticmethod
+    def _rebuild_point_history(cursor) -> None:
+        columns = TabPublishStore._table_columns(cursor, "point_history")
+        has_data_type = "data_type" in columns
+        cursor.execute("ALTER TABLE point_history RENAME TO point_history_old")
+        cursor.execute(
+            """
+            CREATE TABLE point_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_name TEXT NOT NULL,
+                data_type TEXT NOT NULL DEFAULT 'point',
+                point_key TEXT NOT NULL,
+                publish_val TEXT NOT NULL DEFAULT '',
+                ts INTEGER NOT NULL DEFAULT 0,
+                message_id INTEGER
+            )
+            """
+        )
+        if has_data_type:
+            cursor.execute(
+                """
+                INSERT INTO point_history (
+                    file_name, data_type, point_key, publish_val, ts, message_id
+                )
+                SELECT
+                    file_name,
+                    COALESCE(NULLIF(data_type, ''), 'point'),
+                    point_key,
+                    publish_val,
+                    ts,
+                    message_id
+                FROM point_history_old
+                """
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO point_history (
+                    file_name, data_type, point_key, publish_val, ts, message_id
+                )
+                SELECT file_name, 'point', point_key, publish_val, ts, message_id
+                FROM point_history_old
+                """
+            )
+        cursor.execute("DROP INDEX IF EXISTS idx_point_history_lookup")
+        cursor.execute(
+            """
+            CREATE INDEX idx_point_history_lookup
+            ON point_history (file_name, data_type, point_key, ts DESC)
+            """
+        )
+        cursor.execute("DROP TABLE point_history_old")
+
+    @staticmethod
+    def _repair_schema_to_v2(cursor) -> bool:
+        """将 point_latest / point_history 修复为 v2 形态；成功返回 True。"""
+        try:
+            if TabPublishStore._point_latest_needs_rebuild(cursor):
+                TabPublishStore._rebuild_point_latest(cursor)
+            if TabPublishStore._point_history_needs_rebuild(cursor):
+                TabPublishStore._rebuild_point_history(cursor)
+            if TabPublishStore._point_latest_needs_rebuild(cursor):
+                return False
+            if TabPublishStore._point_history_needs_rebuild(cursor):
+                return False
+            return True
+        except Exception as e:
+            global_logger.warning(f"Schema v2 修复失败: {e}", exc_info=True)
+            return False
+
+    @staticmethod
+    def _init_schema(conn: sqlite3.Connection) -> bool:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
         cursor.execute(
@@ -128,29 +288,34 @@ class TabPublishStore:
             """
         )
         cursor.execute(
-            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', ?)",
-            (SCHEMA_VERSION,),
+            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('version', '1')",
         )
+        cursor.execute("SELECT value FROM schema_meta WHERE key = 'version'")
+        row = cursor.fetchone()
+        current_version = str(row[0] if row else "1")
+
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS point_latest (
                 file_name TEXT NOT NULL,
+                data_type TEXT NOT NULL DEFAULT 'point',
                 point_key TEXT NOT NULL,
                 publish_val TEXT NOT NULL DEFAULT '',
                 ts INTEGER NOT NULL DEFAULT 0,
                 message_id INTEGER,
-                PRIMARY KEY (file_name, point_key)
+                PRIMARY KEY (file_name, data_type, point_key)
             )
             """
         )
         cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_point_latest_file ON point_latest (file_name)"
+            "CREATE INDEX IF NOT EXISTS idx_point_latest_file ON point_latest (file_name, data_type)"
         )
         cursor.execute(
             """
             CREATE TABLE IF NOT EXISTS point_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 file_name TEXT NOT NULL,
+                data_type TEXT NOT NULL DEFAULT 'point',
                 point_key TEXT NOT NULL,
                 publish_val TEXT NOT NULL DEFAULT '',
                 ts INTEGER NOT NULL DEFAULT 0,
@@ -161,7 +326,7 @@ class TabPublishStore:
         cursor.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_point_history_lookup
-            ON point_history (file_name, point_key, ts DESC)
+            ON point_history (file_name, data_type, point_key, ts DESC)
             """
         )
         cursor.execute(
@@ -178,6 +343,21 @@ class TabPublishStore:
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_mqtt_file ON mqtt_messages (file_name, dev_key)"
         )
+
+        schema_incompatible = (
+            TabPublishStore._point_latest_needs_rebuild(cursor)
+            or TabPublishStore._point_history_needs_rebuild(cursor)
+        )
+        needs_repair = current_version != SCHEMA_VERSION or schema_incompatible
+        if needs_repair:
+            if not TabPublishStore._repair_schema_to_v2(cursor):
+                return False
+
+        cursor.execute(
+            "REPLACE INTO schema_meta (key, value) VALUES ('version', ?)",
+            (SCHEMA_VERSION,),
+        )
+        return True
 
     @staticmethod
     def _execute_with_retry(
@@ -231,8 +411,14 @@ class TabPublishStore:
                         allow_sleep=True,
                     )
                     message_id = cursor.lastrowid
+                    from utils.db_store_mixin import DBStoreMixin
+                    from utils.service_publish_keys import publish_data_type_from_opt
+
+                    data_type = publish_data_type_from_opt(
+                        DBStoreMixin.message_opt(message)
+                    )
                     self._write_materialized_points(
-                        conn, file_name, message_id, message, allow_sleep=True
+                        conn, file_name, message_id, message, data_type=data_type, allow_sleep=True
                     )
                     conn.commit()
                 except Exception as e:
@@ -253,7 +439,7 @@ class TabPublishStore:
         self._check_and_cleanup_old_data()
 
     def _write_materialized_points(
-        self, conn, file_name, message_id, message, allow_sleep=False
+        self, conn, file_name, message_id, message, data_type='point', allow_sleep=False
     ):
         points = _extract_points_from_message(message)
         if not points:
@@ -262,9 +448,9 @@ class TabPublishStore:
         default_ts = int(time.time() * 1000)
         upsert_sql = """
             INSERT INTO point_latest (
-                file_name, point_key, publish_val, ts, message_id
-            ) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(file_name, point_key) DO UPDATE SET
+                file_name, data_type, point_key, publish_val, ts, message_id
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(file_name, data_type, point_key) DO UPDATE SET
                 publish_val = excluded.publish_val,
                 ts = excluded.ts,
                 message_id = excluded.message_id
@@ -272,8 +458,8 @@ class TabPublishStore:
         """
         history_sql = """
             INSERT INTO point_history (
-                file_name, point_key, publish_val, ts, message_id
-            ) VALUES (?, ?, ?, ?, ?)
+                file_name, data_type, point_key, publish_val, ts, message_id
+            ) VALUES (?, ?, ?, ?, ?, ?)
         """
         history_rows = []
         for point in points:
@@ -288,10 +474,10 @@ class TabPublishStore:
             self._execute_with_retry(
                 conn,
                 upsert_sql,
-                (file_name, key, val, ts, message_id),
+                (file_name, data_type, key, val, ts, message_id),
                 allow_sleep=allow_sleep,
             )
-            history_rows.append((file_name, key, val, ts, message_id))
+            history_rows.append((file_name, data_type, key, val, ts, message_id))
 
         if history_rows:
             retries = 0
@@ -307,16 +493,29 @@ class TabPublishStore:
                         continue
                     raise
 
-    def has_point_latest_data(self, file_name: str) -> bool:
+    @staticmethod
+    def _normalize_data_type(data_type: str | None) -> str:
+        from utils.publish_scope import normalize_publish_data_type
+
+        return normalize_publish_data_type(data_type)
+
+    def has_point_latest_data(
+        self, file_name: str, data_type: str = "point"
+    ) -> bool:
         file_name = normalize_device_file_name(file_name)
+        data_type = self._normalize_data_type(data_type)
         if not file_name:
             return False
         try:
             with self.connection() as conn:
                 cursor = self._execute_with_retry(
                     conn,
-                    "SELECT 1 FROM point_latest WHERE file_name = ? LIMIT 1",
-                    (file_name,),
+                    """
+                    SELECT 1 FROM point_latest
+                    WHERE file_name = ? AND data_type = ?
+                    LIMIT 1
+                    """,
+                    (file_name, data_type),
                     allow_sleep=False,
                 )
                 if cursor.fetchone() is not None:
@@ -325,8 +524,12 @@ class TabPublishStore:
                     alt = file_name[:-4]
                     cursor = self._execute_with_retry(
                         conn,
-                        "SELECT 1 FROM point_latest WHERE file_name = ? LIMIT 1",
-                        (alt,),
+                        """
+                        SELECT 1 FROM point_latest
+                        WHERE file_name = ? AND data_type = ?
+                        LIMIT 1
+                        """,
+                        (alt, data_type),
                         allow_sleep=False,
                     )
                     return cursor.fetchone() is not None
@@ -335,9 +538,14 @@ class TabPublishStore:
         return False
 
     def get_point_latest_batch(
-        self, file_name: str, keys: list, chunk_size: int = 400
+        self,
+        file_name: str,
+        keys: list,
+        chunk_size: int = 400,
+        data_type: str = "point",
     ) -> dict:
         file_name = normalize_device_file_name(file_name)
+        data_type = self._normalize_data_type(data_type)
         if not keys or not file_name:
             return {}
 
@@ -365,13 +573,14 @@ class TabPublishStore:
                     for i in range(0, len(unique_keys), chunk_size):
                         batch = unique_keys[i : i + chunk_size]
                         placeholders = ",".join("?" * len(batch))
-                        params = [fn, *batch]
+                        params = [fn, data_type, *batch]
                         cursor = self._execute_with_retry(
                             conn,
                             f"""
                             SELECT point_key, publish_val, ts
                             FROM point_latest
                             WHERE file_name = ?
+                              AND data_type = ?
                               AND point_key IN ({placeholders})
                             """,
                             params,
@@ -395,8 +604,57 @@ class TabPublishStore:
             result.setdefault(key, {"publish_val": "", "ts": 0})
         return result
 
-    def get_point_latest_for_file(self, file_name: str, limit: int = 10000) -> list:
+    def get_online_status_latest_for_tab(
+        self, data_type: str = "point"
+    ) -> dict:
+        """一次查询返回 Tab 内全部设备的 @online_status 最新 ts。
+
+        Returns:
+            {normalized_file_name: {"publish_val": str, "ts": int}}
+        """
+        from utils.mqtt_processing.timestamp_manager import ONLINE_STATUS_POINT_KEY
+        from utils.tab_device_paths import normalize_device_file_name
+
+        data_type = self._normalize_data_type(data_type)
+        result: dict = {}
+        try:
+            with self.connection() as conn:
+                cursor = self._execute_with_retry(
+                    conn,
+                    """
+                    SELECT file_name, publish_val, ts
+                    FROM point_latest
+                    WHERE data_type = ? AND point_key = ?
+                    """,
+                    (data_type, ONLINE_STATUS_POINT_KEY),
+                    allow_sleep=False,
+                )
+                for row in cursor.fetchall():
+                    fn = normalize_device_file_name(row["file_name"] or "")
+                    if not fn:
+                        continue
+                    ts = int(row["ts"] or 0)
+                    if ts <= 0:
+                        continue
+                    prev = result.get(fn)
+                    if prev is None or ts >= int(prev.get("ts") or 0):
+                        result[fn] = {
+                            "publish_val": row["publish_val"]
+                            if row["publish_val"] is not None
+                            else "",
+                            "ts": ts,
+                        }
+        except Exception as e:
+            global_logger.error(
+                f"Tab publish online_status 批量读取失败: {e}", exc_info=True
+            )
+        return result
+
+    def get_point_latest_for_file(
+        self, file_name: str, limit: int = 10000, data_type: str = "point"
+    ) -> list:
         file_name = normalize_device_file_name(file_name)
+        data_type = self._normalize_data_type(data_type)
         if not file_name:
             return []
         rows: list = []
@@ -414,11 +672,11 @@ class TabPublishStore:
                         """
                         SELECT point_key, publish_val, ts, message_id
                         FROM point_latest
-                        WHERE file_name = ?
+                        WHERE file_name = ? AND data_type = ?
                         ORDER BY ts DESC
                         LIMIT ?
                         """,
-                        (fn, int(limit)),
+                        (fn, data_type, int(limit)),
                         allow_sleep=False,
                     )
                     for row in cursor.fetchall():
@@ -445,16 +703,21 @@ class TabPublishStore:
         search_text: str = "",
         start_time=None,
         end_time=None,
+        data_type: str = "point",
     ) -> Optional[list]:
         file_name = normalize_device_file_name(file_name)
+        data_type = self._normalize_data_type(data_type)
         if not file_name or not point_key:
             return None
         try:
             with self.connection() as conn:
                 count = self._execute_with_retry(
                     conn,
-                    "SELECT COUNT(*) FROM point_history WHERE file_name = ?",
-                    (file_name,),
+                    """
+                    SELECT COUNT(*) FROM point_history
+                    WHERE file_name = ? AND data_type = ?
+                    """,
+                    (file_name, data_type),
                     allow_sleep=False,
                 ).fetchone()[0]
                 if count == 0:
@@ -462,9 +725,9 @@ class TabPublishStore:
 
                 query = """
                     SELECT publish_val, ts FROM point_history
-                    WHERE file_name = ? AND point_key = ?
+                    WHERE file_name = ? AND data_type = ? AND point_key = ?
                 """
-                params: list = [file_name, point_key]
+                params: list = [file_name, data_type, point_key]
                 if start_time is not None:
                     query += " AND ts >= ?"
                     params.append(int(start_time * 1000))
@@ -761,29 +1024,32 @@ class TabPublishStore:
             
             refill_sql = """
                 INSERT INTO point_latest (
-                    file_name, point_key, publish_val, ts, message_id
+                    file_name, data_type, point_key, publish_val, ts, message_id
                 )
                 SELECT
                     h.file_name,
+                    h.data_type,
                     h.point_key,
                     h.publish_val,
                     h.ts,
                     h.message_id
                 FROM point_history h
                 INNER JOIN (
-                    SELECT file_name, point_key, MAX(ts) AS max_ts
+                    SELECT file_name, data_type, point_key, MAX(ts) AS max_ts
                     FROM point_history
-                    GROUP BY file_name, point_key
+                    GROUP BY file_name, data_type, point_key
                 ) g ON h.file_name = g.file_name
+                   AND h.data_type = g.data_type
                    AND h.point_key = g.point_key
                    AND h.ts = g.max_ts
                 WHERE NOT EXISTS (
                     SELECT 1 FROM point_latest pl
                     WHERE pl.file_name = h.file_name
+                      AND pl.data_type = h.data_type
                       AND pl.point_key = h.point_key
                 )
-                GROUP BY h.file_name, h.point_key
-                ON CONFLICT(file_name, point_key) DO UPDATE SET
+                GROUP BY h.file_name, h.data_type, h.point_key
+                ON CONFLICT(file_name, data_type, point_key) DO UPDATE SET
                     publish_val = excluded.publish_val,
                     ts = excluded.ts,
                     message_id = excluded.message_id

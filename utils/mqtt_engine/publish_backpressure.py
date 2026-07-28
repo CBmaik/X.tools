@@ -79,7 +79,7 @@ def batch_wire_async_enabled(default: bool = True) -> bool:
     return _bool_env("MQTT_BATCH_WIRE_ASYNC", default)
 
 
-def max_devs_per_message(default: int = 1) -> int:
+def max_devs_per_message(default: int = 2) -> int:
     """每 MQTT 消息最大设备数；Broker 故障期间强制为 1。"""
     if publish_tier() == "conservative":
         return 1

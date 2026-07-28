@@ -1,164 +1,44 @@
 entries:
-  00d15c3d035c6a4c3964fd74f273c3efbabd4df41574af3830650e9f8235d0f9:
-    column: 3
-    file_name: 三相微断3.db
-    kind: points
-    order: 1
-    tab_title: 基础
-  04738d6eca82a7a70808d0f26ba777f1de938435807e6f85648d8b19b09add05:
-    column: 3
-    file_name: edge-sync-8dewdyicsxb1efo.db
-    kind: service
-    order: 1
-    tab_title: 冰魄
-  099e63a0f094a41ac737c302ffff62295337be970c1a9d156c8089410e7674e8:
-    column: 3
-    file_name: 测试-副本.db
-    kind: points
-    order: 1
-    tab_title: 冰魄
-  0fa61f12b0de8569356a117e22641f62da49823e3dff2b40fb0a14c5a3c11b33:
-    column: 3
-    file_name: 网关.db
-    kind: points
-    order: 1
-    tab_title: 碧落
-  1dad7edcdbfc203f6ea741e8f53b5b64f96f3d8d0d06b32d5f47322b64c0ba69:
+  3153f0fca5a9f98b91dcdac0229f2e9666733ea1935afed31f454d34c4f40a3f:
     column: 2
-    file_name: 网关.db
-    kind: points
-    order: 2
-    tab_title: 玄渊
-  29246fa915c68de6ceb65fa67a01deffcc55e8985960b2c36c39b46a4deb3f1c:
-    column: 2
-    file_name: 三相微断4.db
-    kind: points
-    order: 2
-    tab_title: 基础
-  2b2520d304f66da8234b12aa9c89a2ef9fea4414d85b7698e3a65fdf92e890bb:
-    column: 3
-    file_name: edge-sync-r0cor3vqghk6smv.db
-    kind: service
-    order: 2
-    tab_title: 青冥
-  47d64003934c5c98307975d1bfea61bd46a3a772e1c59e0e0b427d1ea83338dc:
-    column: 3
-    file_name: edge-sync-bznwzw6ebke9vpp.db
-    kind: points
-    order: 1
-    tab_title: 玄渊
-  4cdf57dc0ff15e3cf9eccf52e6687e99238279527e15595b9b43ca5a899da58b:
-    column: 3
-    file_name: 网关.db
-    kind: points
-    order: 1
-    tab_title: 青冥
-  4fd12b198de194d972f7cce85f2dfbda65be25f216b79222cec58a5eceb00b45:
-    column: 3
-    file_name: edge-sync-kuobsvmzcptex9z.db
-    kind: points
-    order: 1
-    tab_title: 寒酥
-  50b2805cd5cb5a4a32a7e82eb03640fbd675dcaf120fce68e90f8cd5b4ea7824:
-    column: 2
-    file_name: edge-sync-kuobsvmzcptex9z-副本-副本.db
-    kind: points
-    order: 2
-    tab_title: 冰魄
-  5981fc388b4320ef0cb32e48be0a0d3dda1c4ee8b725b352587abedd8f7d1cd8:
-    column: 2
-    file_name: 三相微断1.db
-    kind: points
-    order: 2
-    tab_title: 基础
-  5f78cbafbb1c9e415704e415b471e7a2d98d74d21e0022567bd39e4fd844301e:
-    column: 3
-    file_name: edge-sync-k1glzrnfvhehgve.db
-    kind: points
-    order: 1
-    tab_title: 天玑
-  5f85485a43693a063e9e54b9284918bfa1cced63d2ae3793e7a35409b114b9c4:
-    column: 3
-    file_name: edge-sync-bznwzw6ebke9vpp.db
-    kind: points
-    order: 1
-    tab_title: 望舒
-  69572d028db411141cf97e49872c44a591a6ea21ea1e84a978cfba0c987dc7a4:
-    column: 3
-    file_name: edge-sync-8dewdyicsxb1efo.db
-    kind: points
-    order: 2
-    tab_title: 扶摇
-  860e73a563ff0451bb874c5ea32208248e0456a52871980156ce9ed02f40b7cf:
-    column: 3
-    file_name: 测试.db
-    kind: points
-    order: 1
-    tab_title: 天枢
-  965ef3cec75d2d871e302d2f29046f9e578bec6774309a752ad377ed67bcac40:
-    column: 3
-    file_name: 新建设备-1.db
-    kind: points
-    order: 2
-    tab_title: 纤凝
-  9b25c1533b27b77c37411c53b9dc368e6f3bea7d24323e7346671fec921e23e8:
-    column: 3
-    file_name: 新建设备-5.db
-    kind: points
-    order: 1
-    tab_title: 纤凝
-  9e13fa228d4b6ea12f1b0b48abb27620e7346fd8e49bf5a7fbe8d3625ebd4c37:
-    column: 2
-    file_name: 电暖炉.db
-    kind: points
-    order: 1
-    tab_title: 天玑
-  a1f724346e577900de0229783bcdfe0b4ada76e7beb9bfcb6ab5acc09b740519:
-    column: 2
-    file_name: 三相微断2.db
-    kind: points
-    order: 1
-    tab_title: 基础
-  b3c942d85a8d00fee1b3e29788560eb06a66a5f9d2a14043544b827de6fa5bd4:
-    column: 3
-    file_name: edge-sync-r0corknhvqibkxp.db
-    kind: points
-    order: 1
-    tab_title: 银汉
-  c3bab11da9991abbaeab0d0b154782b7cf04692814aa62824e16fc26843b8abe:
-    column: 2
-    file_name: edge-sync-kuobsvmzcptex9z.db
-    kind: points
-    order: 2
-    tab_title: 冰魄
-  c5648e1acde9e2f96cf6b7e558bf816489a99f35fb9f67c21110b0cea6525e82:
-    column: 3
-    file_name: test_device.db
-    kind: points
-    order: 2
-    tab_title: TabA
-  d535158422f29002af84c52f8b3b3514f29ce16f1fb66a73044d7da813f55a8d:
-    column: 3
     file_name: edge-sync-bznwzrmsqhzwe95.db
     kind: points
     order: 1
-    tab_title: 寒酥
-  dd96d195538687133a23c5f52f6b72737ffa7a1de9416feb4726693c85c4bd06:
+    tab_title: 天玑测试活动时间和环境211212
+  7c5b0f06ae579464c79e8d581b19a152c8cc0aaf9c442c7f3c037130c4332de0:
     column: 2
-    file_name: 塑壳断路器5.db
-    kind: points
-    order: 2
-    tab_title: 基础
-  e72804b9515345ed6c787ed6fc09ffae49aab859ecd2284bd3083767b28e6af8:
-    column: 2
-    file_name: edge-sync-uss6dnd8extmi7g.db
-    kind: points
-    order: 2
-    tab_title: 扶摇
-  f9dcab08c5580ea165c77594766a65abbfb520dd530d2d17cd1a1bba270a16fc:
+    file_name: 1212.db
+    kind: event
+    order: 1
+    tab_title: 玉衡
+  91a0cb95a5eb7f54c6bd09fd96818ce7d0bc27935e7a057695bb41d0646f89b8:
     column: 3
-    file_name: edge-sync-kuobsvmzcptex9z-副本-副本.db
-    kind: service
+    file_name: 1212.db
+    kind: points
     order: 2
-    tab_title: 冰魄
+    tab_title: 玉衡
+  be6fc82a7f0545f22cee7dd18f03d7c6597dd3b2565028059d0968ae2a6ac27c:
+    column: 2
+    file_name: edge-sync-kuobsvmzcptex9z.db
+    kind: points
+    order: 2
+    tab_title: 天玑测试活动时间和环境211212
+  d85b9577f08f6492d80b6f9719f8e049517e46760b3fe0307b5cff161f5a22b9:
+    column: 3
+    file_name: edge-sync-dm9atotdn71ncya.db
+    kind: points
+    order: 2
+    tab_title: 天玑测试活动时间和环境211212
+  e17744e72eb285343c4bfe46bc95443e1f1260d8fc2f38bfe73e0f9206463986:
+    column: 2
+    file_name: edge-sync-k1glzrnfvhehgve.db
+    kind: points
+    order: 1
+    tab_title: 天玑测试活动时间和环境211212
+  f9449b5bc2e956b05bbf9c9f168511393b64e0069b14350cd1c15f7c2f7d12b1:
+    column: 2
+    file_name: edge-sync-8dewdyicsxb1efo.db
+    kind: points
+    order: 1
+    tab_title: 天玑测试活动时间和环境211212
 version: 1

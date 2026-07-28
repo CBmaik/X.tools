@@ -7,6 +7,7 @@ class MqttCoreAbstract(QObject):
     status_changed = pyqtSignal(str, str)
     publishing_status_changed = pyqtSignal(str, bool)
     file_list_updated = pyqtSignal(str, bool, bool)
+    devices_created = pyqtSignal(str, list, object)
     publish_config_changed = pyqtSignal(str, dict)
 
     def __init__(self, client_id, config, tab_title):

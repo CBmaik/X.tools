@@ -73,12 +73,29 @@ class MenuActionHandler(QObject):
 
         if option == "编辑":
             self.edit_file(display_name, full_file_name)
+        elif option == "更换图标":
+            self.change_avatar(full_file_name)
         elif option == "复制":
             self.copy_file(full_file_name)
         elif option == "删除":
             self.delete_file(full_file_name)
         elif option == "禁用" or option == "启用":
             self.toggle_disable(full_file_name, option)
+
+    def change_avatar(self, full_file_name):
+        """更换设备卡片头像。"""
+        if not self.tab_title or not full_file_name:
+            return
+        from components.dialogs.card_avatar_dialog import CardAvatarDialog
+
+        parent = self.main_window or self.parent()
+        ok, _source, _value = CardAvatarDialog.run(
+            parent,
+            tab_title=self.tab_title,
+            file_name=full_file_name,
+        )
+        if ok:
+            self.action_completed.emit("avatar", full_file_name, "")
 
     def edit_file(self, display_name, full_file_name):
         """编辑文件信息"""
@@ -95,42 +112,47 @@ class MenuActionHandler(QObject):
 
         _, _, _, dev_key, dev_sn, _ = global_file_handler.get_file_info(file_path)
 
-        current_param = None
-        file_data = global_file_handler.read_file(file_path)
-        current_param = file_data.get('param', None) if file_data else None
-
-        confirmed, new_name, new_dev_key, new_dev_sn, param_data = EditFileDialog.show_edit_dialog(
-            self.main_window or self.parent(),
-            current_name=display_name,
-            current_dev_key=dev_key,
-            current_dev_sn=dev_sn,
-            current_param=current_param,
-            title="修改设备信息"
-        )
-
-        if confirmed:
-            ok = self.update_file_info(
-                full_file_name, new_name, new_dev_key, new_dev_sn, param_data
+        def _open_edit_dialog(file_data) -> None:
+            current_param = file_data.get('param', None) if file_data else None
+            confirmed, new_name, new_dev_key, new_dev_sn, param_data = EditFileDialog.show_edit_dialog(
+                self.main_window or self.parent(),
+                current_name=display_name,
+                current_dev_key=dev_key,
+                current_dev_sn=dev_sn,
+                current_param=current_param,
+                title="修改设备信息",
             )
-            if ok:
-                ext = os.path.splitext(full_file_name)[1]
-                new_full = f"{new_name}{ext}"
-                self.action_completed.emit("edit", full_file_name, new_full)
+            if confirmed:
+                ok = self.update_file_info(
+                    full_file_name, new_name, new_dev_key, new_dev_sn, param_data
+                )
+                if ok:
+                    ext = os.path.splitext(full_file_name)[1]
+                    new_full = f"{new_name}{ext}"
+                    self.action_completed.emit("edit", full_file_name, new_full)
+
+        global_file_handler.read_file_async(file_path, callback=_open_edit_dialog)
 
     def copy_file(self, full_file_name):
-        """复制文件"""
+        """复制文件（异步完成后才通知 UI，并带上真实新文件名）。"""
         if not self.file_handling:
             return
 
-        success = self.file_handling.copy_file(full_file_name)
-        if success:
-            self.action_completed.emit("copy", full_file_name, "")
-        else:
+        def _on_copy_done(success, _src_name, new_path=""):
+            if success:
+                new_name = os.path.basename(new_path) if new_path else ""
+                self.action_completed.emit("copy", full_file_name, new_name)
+                return
             ConfirmDialog.show_confirm(
                 self.parent(),
                 title="复制失败",
-                message=f"无法复制文件 '{full_file_name}'，请检查磁盘空间或权限"
+                message=f"无法复制文件 '{full_file_name}'，请检查磁盘空间或权限",
             )
+
+        # GUI 线程：立即返回 True 仅表示任务已提交，真正结果走 on_complete
+        submitted = self.file_handling.copy_file(full_file_name, on_complete=_on_copy_done)
+        if not submitted:
+            _on_copy_done(False, full_file_name, "")
 
     def delete_file(self, full_file_name):
         """删除文件"""

@@ -7,9 +7,10 @@ from components.lazy_load_manager import LazyLoadManager
 from components.drag_drop_handler import DragDropHandler
 from components.menu_action_handler import MenuActionHandler
 from components.card_label_sync_manager import CardLabelSyncManager
+from components.card_online_publish_sync import CardOnlinePublishSync
+from utils.file_card_styles import FILE_CARD_HEIGHT_PX
 from utils.safe_logger import safe_info, safe_debug, safe_warning, safe_error
 from utils.data_change_notifier import global_data_change_notifier
-from utils.config_manager import global_config_manager
 from collections import deque
 from components.file_handling_abstract import FileHandlingAbstract
 import os
@@ -38,7 +39,7 @@ class VirtualFileCardList(VirtualScrollList):
     _sig_remove_widget = pyqtSignal(int)
 
     def __init__(self, parent=None, tab_title=None, main_window=None, tooltip=None):
-        super().__init__(parent, item_height=100, buffer_size=5, item_spacing=8)
+        super().__init__(parent, item_height=FILE_CARD_HEIGHT_PX, buffer_size=5, item_spacing=8)
 
         self.parent_ref = parent
         self.main_window = main_window
@@ -48,7 +49,9 @@ class VirtualFileCardList(VirtualScrollList):
 
         self.data_manager = DataManager(tab_title, self)
         self.lazy_load_manager = LazyLoadManager(tab_title, self.data_manager.thread_pool, self)
-        self.drag_handler = DragDropHandler(self.scroll_content, 100, 8, self)
+        self.drag_handler = DragDropHandler(
+            self.scroll_content, FILE_CARD_HEIGHT_PX, 8, self
+        )
         self.menu_handler = MenuActionHandler(main_window, tab_title, tooltip, self)
         from utils.runtime_tuning import card_label_sync_debounce_ms
 
@@ -56,6 +59,9 @@ class VirtualFileCardList(VirtualScrollList):
             self,
             debounce_ms=card_label_sync_debounce_ms(),
         )
+        self.online_publish_sync = CardOnlinePublishSync(self)
+        # 展开/收起均展示 @online_status 发布时间，列表就绪后常开
+        self.online_publish_sync.set_enabled(True)
 
         self.drag_handler.set_file_handling(self.data_manager.file_handling)
 
@@ -177,6 +183,10 @@ class VirtualFileCardList(VirtualScrollList):
             self.card_label_sync_manager.on_stats_changed,
             Qt.ConnectionType.QueuedConnection
         )
+        global_data_change_notifier.file_stats_absolute.connect(
+            self._on_file_stats_absolute,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
         self._sig_rebuild_widget.connect(self._on_rebuild_widget)
         self._sig_remove_widget.connect(self._on_remove_widget)
@@ -210,6 +220,7 @@ class VirtualFileCardList(VirtualScrollList):
             focused=focused,
         )
         widget._item_index = index
+        self.online_publish_sync.apply_to_card(widget, item[0] if item else None)
         return True
 
     def _connect_card_signals(self, file_card):
@@ -221,6 +232,10 @@ class VirtualFileCardList(VirtualScrollList):
             (
                 file_card.menu_clicked,
                 lambda fn, opt, fc=file_card: self.on_menu_clicked(fn, opt, fc.full_file_name),
+            ),
+            (
+                file_card.avatar_clicked,
+                lambda _fn, fc=file_card: self.on_avatar_clicked(fc.full_file_name),
             ),
             (file_card.drag_started, lambda pos: self.on_drag_started(file_card, pos)),
             (file_card.drag_moved, lambda pos: self.on_drag_moved(file_card, pos)),
@@ -276,13 +291,20 @@ class VirtualFileCardList(VirtualScrollList):
             tooltip=self.tooltip,
             full_file_name=file_name,
             gateway_prefix_tag=gateway_prefix_tag,
+            tab_title=self.data_manager.tab_title,
         )
         file_card._item_index = index
 
         if self.current_focused_card == file_name_without_ext:
             file_card.set_focused(True)
 
+        self.online_publish_sync.apply_to_card(file_card, file_name)
         return self._connect_card_signals(file_card)
+
+    def set_collapsed_online_publish(self, enabled: bool = True) -> None:
+        """兼容旧调用：发布时间同步常开，False 不再关闭。"""
+        if enabled:
+            self.online_publish_sync.set_enabled(True)
 
     def on_file_card_clicked(self, filename, full_file_name):
         """文件卡片点击事件处理"""
@@ -398,7 +420,26 @@ class VirtualFileCardList(VirtualScrollList):
 
     def _on_data_changed(self, items):
         """数据变化信号处理（优化版：智能判断全量/增量更新 + 防御性边界检查）"""
-        if len(items) != len(self.items):
+        old_len = len(self.items)
+        new_len = len(items)
+        # 纯尾部追加：走与 opt=8 相同的轻量路径
+        if (
+            new_len > old_len
+            and old_len > 0
+            and all(
+                i < len(self.items) and items[i][0] == self.items[i][0]
+                for i in range(old_len)
+            )
+        ):
+            with QMutexLocker(self.data_manager.data_mutex):
+                self.items = list(items)
+            self._build_file_index_map()
+            self._update_scroll_content_height()
+            self._update_visible_items()
+            self._refresh_empty_state_overlay()
+            return
+
+        if new_len != old_len:
             self.set_items(items)
             self._build_file_index_map()
         else:
@@ -440,7 +481,6 @@ class VirtualFileCardList(VirtualScrollList):
         """opt=8 增量同步：仅追加尾部新卡片，避免全量 set_items。"""
         if not new_items:
             return
-        tab_title = self.data_manager.tab_title
         with QMutexLocker(self.data_manager.data_mutex):
             self.items = list(self.data_manager.items)
         self._build_file_index_map()
@@ -468,6 +508,68 @@ class VirtualFileCardList(VirtualScrollList):
         except Exception as e:
             safe_error(f"更新卡片UI失败: {file_name}, 错误: {e}")
 
+    @pyqtSlot(str, int, int, int)
+    def _on_file_stats_absolute(self, file_path, points_count, events_count, services_count):
+        """opt=8 A2 绝对计数回填：仅更新内存元组与可见标签，不读库。"""
+        try:
+            file_name = os.path.basename(file_path or "")
+            if not file_name:
+                return
+            points_count = max(0, int(points_count or 0))
+            events_count = max(0, int(events_count or 0))
+            services_count = max(0, int(services_count or 0))
+
+            with QMutexLocker(self.data_manager.data_mutex):
+                idx = self._find_item_index(file_name)
+                if idx < 0:
+                    return
+                item = self.items[idx]
+                self.items[idx] = (
+                    file_name,
+                    points_count,
+                    events_count,
+                    services_count,
+                    item[4],
+                    item[5],
+                    item[6],
+                    item[7],
+                    *item[8:],
+                )
+                # 同步 all_items，避免过滤/全量视图仍为 0
+                all_items = self.data_manager.all_items
+                for i, all_item in enumerate(all_items):
+                    if all_item[0] == file_name:
+                        all_items[i] = (
+                            file_name,
+                            points_count,
+                            events_count,
+                            services_count,
+                            all_item[4],
+                            all_item[5],
+                            all_item[6],
+                            all_item[7],
+                            *all_item[8:],
+                        )
+                        break
+                if self.items is not self.data_manager.items:
+                    dm_items = self.data_manager.items
+                    for i, dm_item in enumerate(dm_items):
+                        if dm_item[0] == file_name:
+                            dm_items[i] = self.items[idx]
+                            break
+                else:
+                    self.data_manager.items = self.items
+
+            if idx in self.item_widgets:
+                self.item_widgets[idx].set_tag(
+                    points_count, events_count, services_count
+                )
+            self.card_label_sync_manager.sync_cache(
+                file_path, points_count, events_count, services_count
+            )
+        except Exception as e:
+            safe_error(f"绝对统计回填卡片标签失败: {e}")
+
     @pyqtSlot(str, bool)
     def _on_lazy_load_complete(self, file_name, success):
         """懒加载完成信号处理（优化版：O(1)哈希查找）"""
@@ -485,6 +587,19 @@ class VirtualFileCardList(VirtualScrollList):
         """排序变化信号处理"""
         pass  # 排序已在拖拽处理器中完成
 
+    def _refresh_card_avatar(self, full_file_name: str) -> None:
+        """刷新指定设备卡片头像（更换图标后）。"""
+        if not full_file_name:
+            return
+        try:
+            for widget in getattr(self, "item_widgets", {}).values():
+                if getattr(widget, "full_file_name", None) == full_file_name:
+                    if hasattr(widget, "refresh_avatar"):
+                        widget.refresh_avatar()
+                    return
+        except Exception:
+            pass
+
     @pyqtSlot(str, str, str)
     def _on_action_completed(self, action_type, file_name, new_file_name=""):
         """菜单操作完成信号处理 - 实现完整逻辑闭环（增强版：防并发）"""
@@ -494,11 +609,13 @@ class VirtualFileCardList(VirtualScrollList):
         if action_type == "delete":
             self._handle_delete_completed(file_name, current_sequence)
         elif action_type == "copy":
-            self._handle_copy_completed(file_name, current_sequence)
+            self._handle_copy_completed(file_name, current_sequence, new_file_name)
         elif action_type == "edit":
             self._handle_edit_completed(current_sequence, file_name, new_file_name)
         elif action_type == "toggle_disable":
             self._handle_toggle_disable_completed(file_name, new_file_name, current_sequence)
+        elif action_type == "avatar":
+            self._refresh_card_avatar(file_name)
 
     def _handle_delete_completed(self, file_name, sequence_id):
         """删除操作完成后的联动处理 - 确保逻辑闭环（增强版：清理焦点+防并发+搜索框同步）"""
@@ -524,7 +641,21 @@ class VirtualFileCardList(VirtualScrollList):
         except Exception as e:
             safe_error(f"[逻辑闭环] 删除后联动处理失败: {e}")
 
-    def _handle_copy_completed(self, original_file_name, sequence_id):
+    @staticmethod
+    def _candidate_copy_names(original_file_name, new_file_name=""):
+        """复制后的候选文件名：优先真实新名，再回退常见命名猜测。"""
+        names = []
+        if new_file_name:
+            names.append(new_file_name)
+        base_name = os.path.splitext(original_file_name or "")[0]
+        if base_name:
+            for suffix in ("-副本", "-副本(1)", "-副本(2)", "-副本(3)", "-副本(4)"):
+                candidate = f"{base_name}{suffix}.db"
+                if candidate not in names:
+                    names.append(candidate)
+        return names
+
+    def _handle_copy_completed(self, original_file_name, sequence_id, new_file_name=""):
         """复制操作完成后的联动处理 - 基于事件的智能定位（解决竞态条件）"""
         try:
             if sequence_id != self._action_sequence:
@@ -539,9 +670,10 @@ class VirtualFileCardList(VirtualScrollList):
 
             self._copy_pending_info = {
                 'original_file_name': original_file_name,
+                'new_file_name': new_file_name or "",
                 'sequence_id': sequence_id,
                 'attempts': 0,
-                'max_attempts': 3
+                'max_attempts': 5
             }
 
             self.data_manager.data_changed.connect(
@@ -549,11 +681,14 @@ class VirtualFileCardList(VirtualScrollList):
                 Qt.ConnectionType.SingleShotConnection
             )
 
-            self._copy_timeout_timer.start(2000)
+            self._copy_timeout_timer.start(3000)
 
             self.update_files(self.data_manager.tab_title)
 
-            safe_info(f"[逻辑闭环] 复制操作完成: {original_file_name}, 已注册智能滚动监听 (序列号={sequence_id})")
+            safe_info(
+                f"[逻辑闭环] 复制操作完成: {original_file_name} -> {new_file_name or '?'}, "
+                f"已注册智能滚动监听 (序列号={sequence_id})"
+            )
         except Exception as e:
             safe_error(f"[逻辑闭环] 复制后联动处理失败: {e}")
 
@@ -579,6 +714,7 @@ class VirtualFileCardList(VirtualScrollList):
                 return
 
             original_file_name = pending['original_file_name']
+            new_file_name = pending.get('new_file_name') or ""
             sequence_id = pending['sequence_id']
 
             if sequence_id != self._action_sequence:
@@ -586,13 +722,7 @@ class VirtualFileCardList(VirtualScrollList):
                 self._copy_pending_info = None
                 return
 
-            base_name = os.path.splitext(original_file_name)[0]
-
-            possible_names = [
-                f"{base_name}-副本.db",
-                f"{base_name}-副本(1).db",
-                f"{base_name}-副本(2).db",
-            ]
+            possible_names = self._candidate_copy_names(original_file_name, new_file_name)
 
             found_index = -1
             for name in possible_names:
@@ -600,16 +730,31 @@ class VirtualFileCardList(VirtualScrollList):
                 if found_index >= 0:
                     break
 
-            if found_index >= 0 and found_index in self.item_widgets:
+            if found_index >= 0:
+                # 虚拟列表：先滚动创建 widget，再高亮（勿要求 widget 已存在）
+                self.scroll_to_index(found_index)
+                widget = self.item_widgets.get(found_index)
+                if widget is not None:
+                    self._copy_operation_completed = True
+                    self._copy_pending_info = None
+                    self._copy_timeout_timer.stop()
+                    widget.highlight_temporarily()
+                    safe_info(f"[逻辑闭环] 已滚动到复制的文件: 索引={found_index} (智能定位) ✅")
+                    return
+                # 已找到索引但 widget 尚未就绪，继续短重试
+                if pending['attempts'] < pending['max_attempts']:
+                    pending['attempts'] += 1
+                    delay = min(50 * (2 ** (pending['attempts'] - 1)), 400)
+                    QTimer.singleShot(delay, lambda: self._execute_copy_scroll(pending))
+                    safe_debug(
+                        f"[逻辑闭环] 已定位索引={found_index}，等待卡片创建后高亮 "
+                        f"(第{pending['attempts']}次, {delay}ms)"
+                    )
+                    return
                 self._copy_operation_completed = True
                 self._copy_pending_info = None
                 self._copy_timeout_timer.stop()
-
-                self.scroll_to_index(found_index)
-
-                self.item_widgets[found_index].highlight_temporarily()
-
-                safe_info(f"[逻辑闭环] 已滚动到复制的文件: 索引={found_index} (智能定位) ✅")
+                safe_info(f"[逻辑闭环] 已定位复制文件索引={found_index}（未能高亮）")
             elif pending['attempts'] < pending['max_attempts']:
                 pending['attempts'] += 1
                 delay = min(100 * (2 ** (pending['attempts'] - 1)), 800)
@@ -620,7 +765,8 @@ class VirtualFileCardList(VirtualScrollList):
                 self._copy_pending_info = None
                 self._copy_timeout_timer.stop()
                 safe_warning(
-                    f"[逻辑闭环] 多次尝试后仍未找到复制的文件，原始文件: {original_file_name}"
+                    f"[逻辑闭环] 多次尝试后仍未找到复制的文件，原始文件: {original_file_name}, "
+                    f"期望: {new_file_name or possible_names}"
                 )
         except Exception as e:
             safe_error(f"[逻辑闭环] 执行复制滚动失败: {e}")
@@ -848,11 +994,15 @@ class VirtualFileCardList(VirtualScrollList):
 
         self.current_focused_card = None
         self._file_to_index_map = {}
+        self.online_publish_sync.clear_cache()
         self._clear_visible_items()
         self.clear_widget_pool()
         self._update_scroll_content_height()
         self.scroll_area.verticalScrollBar().setValue(0)
         self._refresh_empty_state_overlay()
+        if self.online_publish_sync.enabled:
+            self.online_publish_sync.hydrate_all_items()
+            self.online_publish_sync.refresh_visible_cards()
 
     def remove_single_file(self, full_file_name):
         """移除单个文件（代理到DataManager）"""
@@ -878,6 +1028,12 @@ class VirtualFileCardList(VirtualScrollList):
         with QMutexLocker(self.data_manager.data_mutex):
             src = list(self.data_manager.all_items)
         self.drag_handler.save_order(src, self.data_manager.tab_title)
+
+    def on_avatar_clicked(self, full_file_name):
+        """点击卡片头像 → 更换图标。"""
+        if not full_file_name:
+            return
+        self.menu_handler.handle_action("", "更换图标", full_file_name)
 
     def on_menu_clicked(self, display_name, option, full_file_name):
         """菜单点击事件（代理到MenuActionHandler）"""
@@ -977,6 +1133,8 @@ class VirtualFileCardList(VirtualScrollList):
             self.drag_handler.cleanup()
             self.menu_handler.cleanup()
             self.card_label_sync_manager.cleanup()
+            self.online_publish_sync.disconnect_notifier()
+            self.online_publish_sync.clear_cache()
             safe_debug("VirtualFileCardList资源清理完成")
         except Exception as e:
             safe_error(f"VirtualFileCardList资源清理失败: {e}")

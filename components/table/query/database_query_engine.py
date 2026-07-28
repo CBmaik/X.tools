@@ -1,4 +1,3 @@
-import time
 import threading
 from utils.db_manager import global_db_manager
 from utils.logger import debug_log
@@ -50,11 +49,17 @@ class DatabaseQueryEngine:
         self.avg_match_rate = 0.1  # 平均匹配率（动态调整）
         self.max_key_length = 256  # key最大长度限制
 
+        from components.table.shared.shared_index_registry import global_shared_index_registry
+        from utils.publish_scope import PublishScope
+
+        scope = PublishScope.from_table(table)
+        data_type = scope.data_type if scope else "point"
+        self._data_type = data_type
         self._file_key = (
             str(getattr(table, 'tab_title', '') or ''),
             str(getattr(table, 'file_name', '') or ''),
+            data_type,
         )
-        from components.table.shared.shared_index_registry import global_shared_index_registry
         self._index_registry = global_shared_index_registry
         self._inverted_index = self._index_registry.acquire(*self._file_key)
 
@@ -65,13 +70,15 @@ class DatabaseQueryEngine:
 
         # ✅ v5.1新增：主动预热机制控制（合并为 PublishWarmService 单次 SQL）
 
-        if self._index_enabled and all(self._file_key):
+        if self._index_enabled and all(self._file_key[:2]):
             from components.table.publish_hydrator import global_publish_hydrator
 
             global_publish_hydrator.schedule_background(
-                *self._file_key,
+                self._file_key[0],
+                self._file_key[1],
                 self._trigger_async_index_build,
                 delay_seconds=2.0,
+                data_type=data_type,
             )
 
     def query_keys(self, keys):
@@ -334,11 +341,22 @@ class DatabaseQueryEngine:
                 self.cache_manager.set_short_cache(key, '', 0, now)
             return result
 
-        # 第一阶段：正常查找（带置信度计数）
+        parse_dtype = "point"
+        try:
+            from utils.publish_scope import PublishScope
+
+            _scope = PublishScope.from_table(self.table)
+            if _scope is not None:
+                parse_dtype = _scope.data_type
+        except Exception:
+            parse_dtype = "point"
+
+        # 第一阶段：正常查找（带置信度计数；按表 data_type 只扫 points 或 events）
         key_index, remaining_keys = self.message_parser.parse_messages_for_keys(
             messages,
             uncached_keys_set,
-            self.confidence_threshold
+            self.confidence_threshold,
+            data_type=parse_dtype,
         )
 
         # 第二阶段：缺失补查（如果缺失率高）
@@ -367,7 +385,8 @@ class DatabaseQueryEngine:
                     extended_messages,
                     messages,
                     unfound_after_phase1,
-                    key_index
+                    key_index,
+                    data_type=parse_dtype,
                 )
 
                 still_missing = len(unfound_after_phase1) - found_count
@@ -418,11 +437,11 @@ class DatabaseQueryEngine:
     # ========== ✅ v5.0新增：倒排索引管理方法 ==========
 
     def _trigger_async_index_build(self):
-        """异步触发索引构建；同一文件多 Tab 共享构建任务。"""
-        if not all(self._file_key):
+        """异步触发索引构建；同一 (文件, data_type) 多表共享构建任务。"""
+        if not all(self._file_key[:2]):
             return
         if not self._index_registry.try_begin_build(*self._file_key):
-            debug_log("[DatabaseQueryEngine] 索引正在构建中（文件级去重），跳过重复触发")
+            debug_log("[DatabaseQueryEngine] 索引正在构建中（文件+类型去重），跳过重复触发")
             return
 
         with self._index_build_lock:
@@ -432,12 +451,15 @@ class DatabaseQueryEngine:
                 return
             self._index_building = True
 
-        debug_log("[DatabaseQueryEngine] 🚀 触发后台倒排索引构建...")
+        debug_log(
+            f"[DatabaseQueryEngine] 🚀 触发后台倒排索引构建"
+            f"(data_type={self._data_type})..."
+        )
 
         build_thread = threading.Thread(
             target=self._build_index_background_wrapper,
             daemon=True,
-            name="InvertedIndexBuilder",
+            name=f"InvertedIndexBuilder-{self._data_type}",
         )
         build_thread.start()
 
@@ -475,7 +497,9 @@ class DatabaseQueryEngine:
             latest_rows = None
             if scope:
                 latest_rows = global_publish_hydrator.get_cached_rows(
-                    scope.tab_title, scope.file_name
+                    scope.tab_title,
+                    scope.file_name,
+                    data_type=scope.data_type,
                 )
                 if latest_rows is None:
                     latest_rows = publish_read.get_point_latest_for_file(scope, limit=10000)
@@ -497,7 +521,9 @@ class DatabaseQueryEngine:
                 if not messages:
                     debug_log("[DatabaseQueryEngine] ⚠️ 无可用消息，跳过索引构建")
                     return
-                key_count = self._inverted_index.build_index(messages)
+                key_count = self._inverted_index.build_index(
+                    messages, data_type=self._data_type
+                )
                 source_count = len(messages)
                 source_label = 'mqtt_messages'
 
@@ -555,7 +581,7 @@ class DatabaseQueryEngine:
     def cleanup(self):
         """✅ v5.2增强：完整清理所有资源"""
         try:
-            if all(self._file_key):
+            if all(self._file_key[:2]):
                 self._index_registry.release(*self._file_key)
             debug_log("[DatabaseQueryEngine v5.2] 资源已完整清理（含共享索引释放）")
         except Exception as e:

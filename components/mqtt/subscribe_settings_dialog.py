@@ -2,13 +2,12 @@ from PyQt6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QWidget, QLineEdit, QFrame)
 from components.dialogs.base_dialog import ModalDialog
 from components.dialogs.dialog_chrome import install_dialog_chrome, DialogHeaderBar
-from PyQt6.QtGui import QPalette, QColor, QShowEvent, QIcon, QPixmap
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtGui import QPalette, QColor, QShowEvent
+from PyQt6.QtCore import Qt
 from components.toggle_switch import ToggleSwitch
 from components.confirm_dialog import ConfirmDialog
 from components.custom_scroll_area import CustomScrollArea
 from utils.style_manager import global_style_manager
-from utils.path_manager import global_path_manager
 from utils.mqtt.subscribe_write_map_utils import normalize_subscribe_write_map_rows
 from utils.theme_palette import is_app_dark, surface_elevated, text_primary
 
@@ -100,13 +99,9 @@ class SubscribeSettingsDialog(ModalDialog):
                 self._chrome_header.apply_theme()
 
             if hasattr(self, '_close_btn') and self._close_btn:
-                try:
-                    self._close_btn.setStyleSheet(sm.get_style('gateway_dialog', 'close_button'))
-                    icon_name = "close_icon.svg" if sm.is_dark_mode else "close_icon_dark.svg"
-                    icon_path = global_path_manager.get_icon_path(icon_name)
-                    self._close_btn.setIcon(QIcon(QPixmap(icon_path)))
-                except Exception:
-                    pass
+                from components.dialogs.dialog_chrome import apply_gateway_close_button_theme
+
+                apply_gateway_close_button_theme(self._close_btn)
 
             self._apply_widget_surface(self._root_panel, bg)
             self._root_panel.setStyleSheet(
@@ -210,17 +205,12 @@ class SubscribeSettingsDialog(ModalDialog):
         main_layout.addLayout(button_layout)
 
     def _add_custom_close_button(self):
-        sm = global_style_manager
-        self._close_btn = QPushButton()
-        self._close_btn.setObjectName("GatewayCloseBtn")
-        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        icon_name = "close_icon.svg" if sm.is_dark_mode else "close_icon_dark.svg"
-        icon_path = global_path_manager.get_icon_path(icon_name)
-        self._close_btn.setIcon(QIcon(QPixmap(icon_path)))
-        self._close_btn.setIconSize(QSize(16, 16))
-        self._close_btn.setStyleSheet(sm.get_style('gateway_dialog', 'close_button'))
-        self._close_btn.clicked.connect(self.reject)
-        self._chrome_header.layout().addWidget(self._close_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        from components.dialogs.dialog_chrome import make_gateway_close_button
+
+        self._close_btn = make_gateway_close_button(self.reject, parent=self)
+        self._chrome_header.layout().addWidget(
+            self._close_btn, 0, Qt.AlignmentFlag.AlignVCenter
+        )
 
     def _form_label(self, text: str) -> QLabel:
         label = QLabel(text)

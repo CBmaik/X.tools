@@ -7,18 +7,18 @@ from utils.design_tokens import color, font_stack, radius
 
 def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
     down_arrow_path = down_arrow_path.replace("\\", "/")
-    elevated = color("surface-elevated", dark=True)
     fg = color("foreground", dark=True)
-    primary = color("primary", dark=True)
-    primary_hover = color("primary-hover", dark=True)
+    destructive = color("destructive", dark=True)
     on_primary = color("on-primary", dark=True)
     muted = color("muted", dark=True)
     r = radius("md")
+    # 确认操作统一危险语义（destructive），深浅一致
+    destructive_hover = "#B91C1C"
     return {
         "dialog": f"""QDialog {{
-                    background: {elevated};
+                    background: transparent;
                     border: none;
-                    border-radius: {r}px;
+                    border-radius: {radius('lg')}px;
                     font-family: {font_stack('ui')};
                 }}""",
         "title": f"color: {fg}; font-size: 16px; font-weight: 600; background: transparent;",
@@ -40,7 +40,7 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
                     background: {color('input-bg', dark=True)};
                 }}""",
         "confirm_button": f"""QPushButton {{
-                    background: {primary};
+                    background: {destructive};
                     color: {on_primary};
                     border: none;
                     border-radius: {r}px;
@@ -49,6 +49,6 @@ def build_styles(*, down_arrow_path: str, calendar_path: str) -> dict[str, str]:
                     font-weight: 600;
                 }}
                 QPushButton:hover {{
-                    background: {primary_hover};
+                    background: {destructive_hover};
                 }}""",
     }

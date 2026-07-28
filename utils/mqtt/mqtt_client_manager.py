@@ -13,6 +13,7 @@ class MqttClientManager(QObject):
     connection_status_changed = pyqtSignal(str, str)
     publishing_status_changed = pyqtSignal(str, bool)
     file_list_updated = pyqtSignal(str, bool, bool)
+    devices_created = pyqtSignal(str, list, object)
     opt3_device_card_highlight = pyqtSignal(str, str)
     publish_config_changed = pyqtSignal(str, dict)
 
@@ -64,6 +65,7 @@ class MqttClientManager(QObject):
                 client.status_changed.connect(self._on_client_status_changed)
                 client.publishing_status_changed.connect(self._on_publishing_status_changed)
                 client.file_list_updated.connect(self.file_list_updated)
+                client.devices_created.connect(self.devices_created)
                 client.opt3_device_card_highlight.connect(self.opt3_device_card_highlight)
                 client.publish_config_changed.connect(self._on_publish_config_changed)
                 self.clients[tab_title] = client
@@ -103,6 +105,7 @@ class MqttClientManager(QObject):
                 'connection_status_changed',
                 'publishing_status_changed',
                 'file_list_updated',
+                'devices_created',
                 'opt3_device_card_highlight',
             ):
                 try:

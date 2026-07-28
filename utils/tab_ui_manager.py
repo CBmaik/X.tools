@@ -1,5 +1,6 @@
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel, QSizePolicy
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy
 from PyQt6.QtCore import Qt
+from components.common.close_x_button import CloseXButton
 from utils.style_manager import global_style_manager
 from utils.mqtt import MqttConnectionStatus
 from utils.folder_manager import global_folder_manager
@@ -20,7 +21,9 @@ class TabUIManager(QWidget):
         # 页签宽度配置
         self.max_tab_width = 250
         self.min_tab_width = 100
-        self.tab_spacing = 4
+        self.separator_width = 12
+        self.add_btn_width = 28
+        self.layout_margins = 20
 
         self.max_tabs = 8
 
@@ -29,54 +32,59 @@ class TabUIManager(QWidget):
         self.max_cache_size = 20
         self._cache_access_order = []
     
+    @staticmethod
+    def tab_chrome_width(*, is_mqtt: bool = True) -> int:
+        """页签内非标题区域占用宽度（margins + spacing + 状态点 + 关闭按钮）。"""
+        margins = 16
+        spacing = 4 if is_mqtt else 5
+        status = 8 if is_mqtt else 0
+        close_btn = 20
+        return margins + spacing + status + close_btn
+
     def calculate_tab_widths(self, current_window_width, tabs, active_tab_index=0):
-        """智能计算页签宽度，带缓存机制和响应式设计"""
+        """两阶段页签宽度：未占满时每页签 250px；占满后等分可用宽度。"""
         current_tab_count = len(tabs)
-        
-        # 检查缓存是否有效
+
         cache_key = (current_window_width, current_tab_count, active_tab_index)
         if cache_key in self._cached_tab_widths:
             return self._cached_tab_widths[cache_key]
-        
-        # 缓存无效，重新计算
+
         if not tabs:
             return []
-        
-        # 获取可用空间：右侧容器宽度 - 窗口控制按钮宽度 - 新增按钮宽度 - 边距
-        window_controls_width = 3 * 30  # 三个控制按钮，每个30px
-        add_btn_width = 28  # 新增按钮宽度
-        available_width = current_window_width - window_controls_width - add_btn_width - 20  # 20px为预留边距
-        
-        # 确保可用宽度非负
-        available_width = max(0, available_width)
 
-        if current_tab_count == 1:
-            # 只有一个页签时，使用最大宽度
-            calculated_width = available_width - self.tab_spacing * 2
-            # 确保宽度非负且不超过最大宽度
-            calculated_width = max(0, min(self.max_tab_width, calculated_width))
-            tab_widths = [calculated_width]
+        from components.window_controls import WindowControls
+
+        window_controls_width = WindowControls.chrome_width()
+        available_width = max(
+            0,
+            current_window_width - window_controls_width - self.layout_margins,
+        )
+
+        n = current_tab_count
+        sep_count = max(0, n - 1)
+        total_at_max = (
+            n * self.max_tab_width
+            + sep_count * self.separator_width
+            + self.add_btn_width
+        )
+
+        if total_at_max <= available_width:
+            tab_widths = [self.max_tab_width] * n
         else:
-            # 计算所有页签的宽度（不再为活动页签预留额外空间）
-            available_for_tabs = available_width - (current_tab_count + 1) * self.tab_spacing
-            # 确保可用空间非负
-            available_for_tabs = max(0, available_for_tabs)
-            
-            if available_for_tabs <= 0:
-                # 空间严重不足，使用最小宽度
+            chrome = sep_count * self.separator_width + self.add_btn_width
+            available_for_tabs = max(0, available_width - chrome)
+            if n == 1:
+                tab_width = max(
+                    self.min_tab_width,
+                    min(self.max_tab_width, available_for_tabs),
+                )
+            elif available_for_tabs <= 0:
                 tab_width = self.min_tab_width
             else:
-                # 所有页签使用相同宽度
-                tab_width = available_for_tabs // current_tab_count
-                # 确保最小宽度且非负
-                tab_width = max(self.min_tab_width, tab_width)
-                # 确保不超过最大宽度
-                tab_width = min(tab_width, self.max_tab_width)
-            
-            # 生成宽度列表，所有页签使用相同宽度
-            tab_widths = [tab_width for _ in range(current_tab_count)]
-        
-        # 最终检查，确保所有宽度都是非负的
+                tab_width = available_for_tabs // n
+                tab_width = max(self.min_tab_width, min(self.max_tab_width, tab_width))
+            tab_widths = [tab_width] * n
+
         tab_widths = [max(0, width) for width in tab_widths]
         
         # 更新缓存
@@ -100,20 +108,43 @@ class TabUIManager(QWidget):
         self._cached_window_width = 0
         self._cache_access_order.clear()
     
-    def update_tab_widths(self, tabs, current_window_width, active_tab_index=0):
-        """更新所有页签的宽度，使用弹性布局策略支持窗口缩小"""
+    def update_tab_widths(
+        self,
+        tabs,
+        current_window_width,
+        active_tab_index=0,
+        tab_labels=None,
+        *,
+        is_mqtt: bool = True,
+    ):
+        """更新所有页签的固定宽度，压缩阶段限制标题宽度并省略。"""
         if not tabs:
             return
 
-        # 计算新的宽度
         new_widths = self.calculate_tab_widths(current_window_width, tabs, active_tab_index)
+        chrome = self.tab_chrome_width(is_mqtt=is_mqtt)
 
-        # 应用新宽度（使用弹性布局，只更新动态属性）
-        for tab, new_width in zip(tabs, new_widths):  # 移除不必要的 enumerate
-            if tab.width() != new_width:  # 只有宽度变化时才更新
-                # 只更新动态变化的属性（min-width 和 height 已在 add_new_tab 中一次性设置）
-                tab.setMaximumWidth(new_width)               # 设置最大宽度上限
-                tab.resize(new_width, 28)                    # 更新实际尺寸（可在空间不足时被压缩）
+        for i, (tab, new_width) in enumerate(zip(tabs, new_widths)):
+            tab.setFixedWidth(new_width)
+            if tab_labels is not None and i < len(tab_labels):
+                label = tab_labels[i]
+                full_text = label.property("fullText") or label.text()
+                if not label.property("fullText"):
+                    label.setProperty("fullText", full_text)
+                if new_width < self.max_tab_width:
+                    max_label_w = max(0, new_width - chrome)
+                    label.setMaximumWidth(max_label_w)
+                    elided = label.fontMetrics().elidedText(
+                        full_text, Qt.TextElideMode.ElideRight, max_label_w
+                    )
+                    if label.text() != elided:
+                        label.setText(elided)
+                    label.setToolTip(full_text)
+                else:
+                    label.setMaximumWidth(16777215)
+                    if label.text() != full_text:
+                        label.setText(full_text)
+                    label.setToolTip("")
     
     def update_add_tab_button_visibility(self, tabs, add_tab_btn):
         """根据当前页签数量显示或隐藏添加页签按钮"""
@@ -162,10 +193,6 @@ class TabUIManager(QWidget):
         tab_layout.setContentsMargins(8, 0, 8, 0)
         tab_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        # HTTP 页签：整体居中
-        if not is_mqtt:
-            tab_layout.addStretch(1)
-        
         # 只有MQTT页签才创建状态指示小圆点
         if is_mqtt:
             status_indicator = QLabel(tab)
@@ -177,13 +204,21 @@ class TabUIManager(QWidget):
                 status_indicator, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )
             parent.status_indicators.append(status_indicator)
-            # 左侧伸缩：使页签名称在状态指示器和关闭按钮之间居中
+
+            # 第一个 stretch：状态圆点保持靠左
             tab_layout.addStretch(1)
-        
+
+        else:
+            # 非MQTT页签：添加stretch使标题居中
+            tab_layout.addStretch(1)
+
         # 标签页文本
         tab_label = QLabel(title, tab)
         tab_label.setObjectName("MqttTabTitleLabel")
         tab_label.setAutoFillBackground(False)
+        tab_label.setMinimumWidth(0)
+        tab_label.setTextFormat(Qt.TextFormat.PlainText)
+        tab_label.setWordWrap(False)
         new_tab_index = len(parent.tabs)
         label_style = (
             'label_active'
@@ -194,16 +229,18 @@ class TabUIManager(QWidget):
             tab_label, global_style_manager.get_style('tab', label_style)
         )
         tab_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        tab_layout.addWidget(tab_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        
+        tab_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        tab_label.setProperty("fullText", title)
+        tab_layout.addWidget(tab_label, 0, Qt.AlignmentFlag.AlignCenter)
+
         # 将标签页文本添加到列表
         parent.tab_labels.append(tab_label)
-        
-        # 右侧伸缩：使页签名称左右居中，关闭按钮顶到右侧
+
+        # 两个 stretch：状态圆点靠左，标题居中，关闭按钮贴右
         tab_layout.addStretch(1)
         
         # 创建关闭按钮
-        close_btn = QPushButton("×", tab)
+        close_btn = CloseXButton(tab)
         close_btn.setFixedSize(20, 20)
         from utils.theme_styles import apply_themed_style
 
@@ -304,7 +341,19 @@ class TabUIManager(QWidget):
         # 标签页数量变化，使缓存失效
         self.invalidate_tab_width_cache()
         # 更新所有页签宽度
-        self.update_tab_widths(parent.tabs, parent.parent.width())
+        self.update_tab_widths(
+            parent.tabs,
+            parent.parent.width(),
+            getattr(parent, "active_tab_index", 0),
+            tab_labels=parent.tab_labels,
+            is_mqtt=is_mqtt,
+        )
+        # 恢复分块期间 active 尚未落到真实索引，避免胶囊先钉在 0
+        state_mgr = getattr(parent, "tab_state_manager", None)
+        if not getattr(state_mgr, "_restoring", False):
+            sync_chrome = getattr(parent, "sync_tab_slide_chrome", None)
+            if callable(sync_chrome):
+                sync_chrome(animated=False)
         
         # 更新添加页签按钮的可见性
         self.update_add_tab_button_visibility(parent.tabs, parent.add_tab_btn)
@@ -326,59 +375,75 @@ class TabUIManager(QWidget):
         return True
     
     def get_status_style(self, status):
-        """根据连接状态返回对应的样式"""
-        styles = {
-            MqttConnectionStatus.DISCONNECTED: "border-radius: 4px; background-color: #808080;",  # 灰色 - 未连接
-            MqttConnectionStatus.CONNECTING: "border-radius: 4px; background-color: #FFA500;",  # 橙色 - 正在连接
-            MqttConnectionStatus.RECONNECTING: "border-radius: 4px; background-color: #FFFF00;",  # 黄色 - 正在重连
-            MqttConnectionStatus.CONNECTED: "border-radius: 4px; background-color: #00FF00;",  # 绿色 - 已连接
-            MqttConnectionStatus.FAILED: "border-radius: 4px; background-color: #FF0000;"  # 红色 - 连接失败
-        }
-        return styles.get(status, styles[MqttConnectionStatus.DISCONNECTED])
+        """根据连接状态返回对应的样式（token 色，避免霓虹硬编码）。"""
+        from utils.mqtt_status_colors import mqtt_status_indicator_stylesheet
+
+        return mqtt_status_indicator_stylesheet(status)
     
     def update_tab_title(self, tab_index, new_title, parent):
         """更新指定页签的标题"""
-        if 0 <= tab_index < len(parent.tabs):
-            # 检查新名称是否与其他页签重复
-            if new_title != parent.tab_labels[tab_index].text() and self.is_tab_title_exists(parent.tab_pages, new_title):
-                print(f'更新页签标题失败：名称 "{new_title}" 已存在')
-                if self.tooltip:
-                    self.tooltip.show_tooltip(f'更新页签标题失败：名称 "{new_title}" 已存在', status="error")
-                return
-            
-            # 更新页签文本标签
-            old_title = parent.tab_labels[tab_index].text()
-            parent.tab_labels[tab_index].setText(new_title)
-            
-            # 更新页面标题
-            page_data = parent.tab_pages[tab_index]
-            page_data['title'] = new_title  # 更新页面数据中的标题
-            
-            # 更新其他页面标题（MQTT页面标题固定为"MQTT配置"，不需要更新）
-            other_page = page_data['other_page']
-            # 更新other_page的tab_title实例变量
+        if not (0 <= tab_index < len(parent.tabs)):
+            return False
+
+        page_data = parent.tab_pages[tab_index]
+        current_title = page_data.get('title') or (
+            parent.tab_labels[tab_index].property('fullText')
+            or parent.tab_labels[tab_index].text()
+        )
+        if new_title == current_title:
+            return True
+
+        # 检查新名称是否与其他页签重复
+        if self.is_tab_title_exists(parent.tab_pages, new_title):
+            msg = f'更新页签标题失败：名称 "{new_title}" 已存在'
+            print(msg)
+            if self.tooltip:
+                self.tooltip.show_tooltip(msg, status="error")
+            return False
+
+        old_title = current_title
+        ok, error_msg = self.mqtt_tab_logic.update_tab_title(old_title, new_title)
+        if not ok:
+            msg = error_msg or f'更新页签标题失败："{old_title}" -> "{new_title}"'
+            global_logger.warning(msg)
+            if self.tooltip:
+                self.tooltip.show_tooltip(msg, status="error")
+            return False
+
+        parent.tab_labels[tab_index].setProperty("fullText", new_title)
+        parent.tab_labels[tab_index].setText(new_title)
+        page_data['title'] = new_title
+
+        mqtt_form = page_data.get('mqtt_form')
+        if mqtt_form is not None:
+            mqtt_form.title = new_title
+
+        other_page = page_data.get('other_page')
+        if other_page is not None:
             other_page.tab_title = new_title
-            
             for i in range(other_page.layout.count()):
                 widget = other_page.layout.itemAt(i).widget()
                 if isinstance(widget, QLabel) and '-' in widget.text() and '其他页面' in widget.text():
                     widget.setText(f"{new_title} - 其他页面")
                     break
-            
-            # 重命名配置文件、MessageBody文件夹并更新MQTT连接状态
-            self.mqtt_tab_logic.update_tab_title(old_title, new_title)
-            
-            # 发出页签切换信号（通知其他组件标题已变更）
-            parent.tab_changed.emit(new_title)
-            
-            # 保存页签状态
-            parent.save_tab_state()
-    
+
+        parent.tab_changed.emit(new_title)
+
+        self.invalidate_tab_width_cache()
+        self.update_tab_widths(
+            parent.tabs,
+            parent.parent.width(),
+            tab_labels=parent.tab_labels,
+            is_mqtt=parent.page_type == "mqtt",
+        )
+        parent.save_tab_state()
+        return True
+
     def create_tab_separator(self, parent):
         separator = QLabel("|", parent)
         separator.setObjectName("MqttTabSeparator")
         separator.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        separator.setFixedHeight(28)
+        separator.setFixedSize(self.separator_width, 28)
         separator.setStyleSheet(
             "QLabel#MqttTabSeparator { color: rgba(148, 163, 184, 0.55); "
             "background: transparent; padding: 0 2px; }"

@@ -1,4 +1,3 @@
-import time
 from PyQt6.QtCore import Qt
 from utils.logger import global_logger
 
@@ -51,18 +50,9 @@ class PointsTableUtils:
 
     def format_timestamp(self, timestamp):
         """格式化时间戳（支持 int/float/str；毫秒先换算为秒，与 DataFormatter 一致）。"""
-        if timestamp is None or timestamp == '':
-            return ''
-        try:
-            if isinstance(timestamp, str):
-                ts = float(timestamp.strip())
-            else:
-                ts = float(timestamp)
-            if ts > 10**12:
-                ts = ts / 1000.0
-            return time.strftime('%m-%d %H:%M:%S', time.localtime(ts))
-        except (ValueError, TypeError, OSError, OverflowError):
-            return ''
+        from components.common.data_formatter import format_timestamp
+
+        return format_timestamp(timestamp)
 
     def _is_object_alive(self):
         """检查 PyQt6 C++ 底层对象是否仍然存活"""

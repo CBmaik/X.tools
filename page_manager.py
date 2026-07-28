@@ -39,11 +39,20 @@ class PageManager(QWidget):
                 other_page, file_name, events_data, initial_edit_row, self.tooltip
             )
 
-        def show_point_history(file_name, points_data, point_key, point_name):
+        def show_point_history(file_name, points_data, point_key, point_name, data_type="point"):
+            from components.history_drawer import HistoryDrawer
             HistoryPageCreator = importlib.import_module('utils.pages.history_page_creator').HistoryPageCreator
-            HistoryPageCreator.show_point_history(
-                other_page, file_name, points_data, point_key, point_name, self.tooltip
+            drawer = HistoryDrawer(other_page)
+
+            def on_back():
+                drawer.close_drawer()
+
+            HistoryPageCreator.build_history_content(
+                drawer.panel, file_name, points_data, point_key, point_name,
+                tooltip=self.tooltip, on_back=on_back, tab_title=getattr(other_page, 'tab_title', None),
+                data_type=data_type,
             )
+            drawer.show_drawer()
 
         def show_default_icon():
             from utils.pages.empty_state import attach_empty_state
@@ -58,7 +67,7 @@ class PageManager(QWidget):
 
     def create_mqtt_page(self, title):
         config = self.page_config_manager.load_mqtt_config(title)
-        mqtt_page, mqtt_form = self._create_mqtt_page(title, config)
+        mqtt_page, mqtt_form, mqtt_main_content, mqtt_config_title = self._create_mqtt_page(title, config)
 
         def on_save_btn_clicked():
             is_valid, missing_fields = mqtt_form.validate_form()
@@ -71,48 +80,48 @@ class PageManager(QWidget):
                 return
 
             form_data = mqtt_form.get_form_data()
-            normalize_write_map = importlib.import_module(
-                'utils.mqtt.subscribe_write_map_utils'
-            ).normalize_subscribe_write_map_rows
 
-            current_config = {
-                'server': form_data['server'],
-                'port': int(form_data['port']) if form_data['port'].isdigit() else 1883,
-                'username': form_data['username'],
-                'password': form_data['password'],
-                'client_id': form_data['client_id'],
-                'topic': form_data['topic'],
-                'sub_topics': form_data['sub_topics'],
-                'subscribe_topic_config': form_data.get('subscribe_topic_config', []),
-                'subscribe_tip_enabled': form_data.get('subscribe_tip_enabled', False),
-                'subscribe_tip_type': form_data.get('subscribe_tip_type', 'tooltip'),
-                'subscribe_write_map_rows': normalize_write_map(form_data),
-            }
+            current_title = mqtt_form.title
+            new_name = form_data['name'].strip() or current_title
 
-            new_name = form_data['name'].strip() or title
-
-            self.page_config_manager.save_mqtt_config(new_name, current_config)
-
-            if new_name != title and self.tab_manager:
+            if new_name != current_title and self.tab_manager:
                 tab_index = -1
                 for i, tab_data in enumerate(self.tab_manager.tab_pages):
-                    if tab_data['mqtt_page'] == mqtt_page:
+                    if tab_data.get('mqtt_page') == mqtt_page:
                         tab_index = i
                         break
-                if tab_index != -1:
-                    self.tab_manager.update_tab_title(tab_index, new_name)
+                if tab_index == -1:
+                    if self.tooltip:
+                        self.tooltip.show_tooltip("无法定位当前页签，改名失败", status="error")
+                    return
+                if not self.tab_manager.update_tab_title(tab_index, new_name):
+                    return
+                mqtt_form.title = new_name
+                current_title = new_name
 
-            mqtt_module = importlib.import_module('utils.mqtt')
-            global_mqtt_manager = mqtt_module.global_mqtt_manager
-            global_mqtt_manager.connect_tab(new_name, current_config, self.tooltip)
+            mqtt_config_manager = importlib.import_module(
+                'utils.mqtt.mqtt_config_manager'
+            ).global_mqtt_config_manager
+            client_config = mqtt_config_manager.build_client_config(form_data, mqtt_form.config)
+            success, error_msg = mqtt_config_manager.update_config(
+                current_title,
+                client_config,
+                importlib.import_module('utils.mqtt').global_mqtt_manager,
+                self.tooltip,
+            )
+            if not success:
+                if self.tooltip and error_msg:
+                    self.tooltip.show_tooltip(error_msg, status="error")
+                return
+            mqtt_form.config = mqtt_config_manager.load_config(current_title)
 
         mqtt_form.get_save_button().clicked.connect(on_save_btn_clicked)
-        return mqtt_page, mqtt_form
+        return mqtt_page, mqtt_form, mqtt_main_content, mqtt_config_title
 
     def create_pages(self, title):
-        mqtt_page, mqtt_form = self.create_mqtt_page(title)
+        mqtt_page, mqtt_form, mqtt_main_content, mqtt_config_title = self.create_mqtt_page(title)
         other_page = self._create_other_page(title)
-        return mqtt_page, other_page, mqtt_form
+        return mqtt_page, other_page, mqtt_form, mqtt_main_content, mqtt_config_title
 
     def cleanup(self):
         try:

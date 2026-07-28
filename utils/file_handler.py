@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import zipfile
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 from utils.base_classes import BaseFileHandler, BaseUtils
 from utils.logger import global_logger
@@ -49,15 +49,18 @@ class FileHandler(BaseFileHandler):
             global_logger.error(f"读取文件失败: {file_path}, 错误: {e}")
             return None
 
-    def read_file_async(self, file_path, callback: Optional[Callable[[dict], None]] = None, **kwargs) -> None:
-        """异步读取文件
-        
-        Args:
-            file_path: 文件路径
-            callback: 回调函数，接收结果字典
-            **kwargs: 其他参数
-        """
-        run_async(self.read_file, file_path, callback=callback, **kwargs)
+    def read_file_async(self, file_path, callback: Optional[Callable] = None, **kwargs) -> None:
+        """异步读取文件；callback 接收 read_file 返回值（失败时为 None）。"""
+
+        def _on_done(result) -> None:
+            if callback is None:
+                return
+            if isinstance(result, dict) and "success" in result:
+                callback(result.get("data") if result.get("success") else None)
+            else:
+                callback(result)
+
+        run_async(self.read_file, file_path, callback=_on_done, **kwargs)
 
     def get_data(self, file_path, data_type):
         try:
@@ -81,15 +84,18 @@ class FileHandler(BaseFileHandler):
             global_logger.error(f"获取文件数据失败: {file_path}, 错误: {e}")
             return []
 
-    def get_data_async(self, file_path, data_type, callback: Optional[Callable[[dict], None]] = None) -> None:
-        """异步获取文件数据
-        
-        Args:
-            file_path: 文件路径
-            data_type: 数据类型（points/events/services）
-            callback: 回调函数，接收结果字典
-        """
-        run_async(self.get_data, file_path, data_type, callback=callback)
+    def get_data_async(self, file_path, data_type, callback: Optional[Callable] = None) -> None:
+        """异步获取文件数据；callback 接收 get_data 返回值。"""
+
+        def _on_done(result) -> None:
+            if callback is None:
+                return
+            if isinstance(result, dict) and "success" in result:
+                callback(result.get("data") if result.get("success") else [])
+            else:
+                callback(result)
+
+        run_async(self.get_data, file_path, data_type, callback=_on_done)
 
     def update_file(self, file_path, updated_data, tab_title=None):
         _ = tab_title
