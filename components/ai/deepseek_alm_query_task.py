@@ -74,6 +74,7 @@ WEEKLY_SUMMARY_HINT = """用户需要「工作周报」。在 JSON 事实基础�
 
 class DeepSeekChatSignals(QObject):
     thinking_chunk = pyqtSignal(str)
+    thinking_final = pyqtSignal(str)  # 完整 reasoning，结束前校正 UI
     chunk = pyqtSignal(str)
     finished = pyqtSignal(str)
     error = pyqtSignal(str)
@@ -133,65 +134,106 @@ class LocalAlmToolQueryTask(QRunnable):
 
 
 class DeepSeekChatTask(QRunnable):
-    """通用闲聊（非 ALM 数据管线）。"""
+    """通用闲聊（非 ALM 数据管线）。支持 content 为 str 或多模态 list。"""
 
     def __init__(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         config: dict[str, str] | None = None,
         signals: DeepSeekChatSignals | None = None,
+        run_id: int = 0,
+        tools: list[dict[str, Any]] | None = None,
     ):
         super().__init__()
         self.setAutoDelete(False)
         self.messages = messages
         self.config = config or load_deepseek_config()
         self.signals = signals or DeepSeekChatSignals()
+        self.run_id = int(run_id or 0)
+        self.tools = list(tools) if tools else None
+        self.native_tool_calls: list[dict[str, Any]] = []
         self._cancelled = False
 
     def cancel(self) -> None:
         self._cancelled = True
 
+    @property
+    def cancelled(self) -> bool:
+        return bool(self._cancelled)
+
     def run(self) -> None:
         api_key = str(self.config.get(API_KEY_KEY, "")).strip()
         if not api_key:
-            self.signals.error.emit("未配置 API Key，请在 config/xiaotai_config.json 的 credentials 中填写。")
+            if not self._cancelled:
+                self.signals.error.emit(
+                    "未配置 API Key，请在 config/xiaotai_config.json 的 credentials 中填写。"
+                )
             return
         try:
             from openai import OpenAI
         except ImportError:
-            self.signals.error.emit("缺少 openai 依赖，请执行: pip install openai")
+            if not self._cancelled:
+                self.signals.error.emit("缺少 openai 依赖，请执行: pip install openai")
             return
 
         try:
+            # 长工具 JSON / 深度思考流式需要更长的读超时，避免 "The read operation timed out"
+            try:
+                import httpx
+
+                http_timeout = httpx.Timeout(600.0, connect=60.0)
+            except Exception:
+                http_timeout = 600.0
             client = OpenAI(
                 api_key=api_key,
                 base_url=str(self.config.get(BASE_URL_KEY, "")).strip(),
-                timeout=120.0,
+                timeout=http_timeout,
             )
             model = str(self.config.get(MODEL_KEY, "")).strip()
             thinking_on = is_thinking_enabled(self.config)
 
             def on_reasoning(text: str) -> None:
+                if self._cancelled:
+                    return
                 self.signals.thinking_chunk.emit(text)
 
             def on_content(text: str) -> None:
+                if self._cancelled:
+                    return
                 self.signals.chunk.emit(text)
 
-            full_response, _reasoning = run_chat_completion(
+            request_messages: list[dict[str, Any]] = []
+            for item in self.messages:
+                role = str(item.get("role", "")).strip()
+                content = item.get("content")
+                if not role:
+                    continue
+                request_messages.append({"role": role, "content": content})
+
+            full_response, reasoning, native_calls = run_chat_completion(
                 client,
                 model,
-                [{"role": item["role"], "content": item["content"]} for item in self.messages],
+                request_messages,
                 self.config,
                 cancelled=lambda: self._cancelled,
                 on_reasoning=on_reasoning if thinking_on else None,
                 on_content=on_content if is_stream_enabled(self.config) else None,
+                tools=self.tools,
             )
+            self.native_tool_calls = list(native_calls or [])
+            if self._cancelled:
+                return
             if full_response and not is_stream_enabled(self.config):
                 self.signals.chunk.emit(full_response)
+            if thinking_on and str(reasoning or "").strip():
+                self.signals.thinking_final.emit(str(reasoning))
+            if self._cancelled:
+                return
             self.signals.finished.emit(full_response)
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            if not self._cancelled:
+                self.signals.error.emit(str(exc))
 
 
 class AlmDataQueryTask(QRunnable):
@@ -312,7 +354,7 @@ class AlmDataQueryTask(QRunnable):
         def on_content(text: str) -> None:
             self.signals.chunk.emit(text)
 
-        answer, _reasoning = run_chat_completion(
+        answer, reasoning, _native = run_chat_completion(
             client,
             model,
             messages,
@@ -325,6 +367,8 @@ class AlmDataQueryTask(QRunnable):
         )
         if answer and not streaming:
             self.signals.chunk.emit(answer)
+        if thinking_on and str(reasoning or "").strip():
+            self.signals.thinking_final.emit(str(reasoning))
         return answer
 
     def _stream_summary(

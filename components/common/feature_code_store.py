@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import sys
 from typing import Any
 
 from utils.path_manager import global_path_manager
 
 _PREFS_FILE = "feature_unlocks.json"
 
-ALWAYS_VISIBLE = ("mqtt", "test_mgmt")
+ALWAYS_VISIBLE = ("mqtt",)
 GATED_TABS = ("alm", "perf", "bi")
 TAB_FEATURE_CODES: dict[str, str] = {
     "alm": "xtools",
@@ -24,6 +26,36 @@ _TAB_LABELS = {
     "bi": "BI",
     "test_mgmt": "测试管理",
 }
+
+
+def is_test_mgmt_enabled() -> bool:
+    """测试管理是否启用。
+
+    源码运行默认开启；``build_exe.bat`` 打包默认关闭（改写 packaged_features）。
+    打包传入 ``--with-test-mgmt`` / ``INCLUDE_TEST_MGMT=1`` 可重新打入。
+    冻结环境下若模块未打入包，一律视为关闭，避免启动闪退。
+    """
+    flagged = True
+    try:
+        from components.common.packaged_features import INCLUDE_TEST_MGMT
+
+        flagged = bool(INCLUDE_TEST_MGMT)
+    except Exception:
+        # 兼容旧包内可能存在的顶层 build_features
+        try:
+            from build_features import INCLUDE_TEST_MGMT  # type: ignore
+
+            flagged = bool(INCLUDE_TEST_MGMT)
+        except Exception:
+            flagged = not getattr(sys, "frozen", False)
+
+    if not flagged:
+        return False
+
+    try:
+        return importlib.util.find_spec("components.test_mgmt") is not None
+    except Exception:
+        return not getattr(sys, "frozen", False)
 
 
 def _prefs_path() -> str:
@@ -66,6 +98,8 @@ def _save_unlocked_tabs(tabs: set[str]) -> None:
 
 def is_tab_unlocked(tab_id: str) -> bool:
     key = str(tab_id or "").strip()
+    if key == "test_mgmt":
+        return is_test_mgmt_enabled()
     if key in ALWAYS_VISIBLE:
         return True
     if key not in GATED_TABS:

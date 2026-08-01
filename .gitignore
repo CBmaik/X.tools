@@ -44,3 +44,6 @@ dist/
 design-system/
 auth/
 backup/
+
+# Test management agent UI session persistence
+TestManagement/agent_ui/

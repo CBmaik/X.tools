@@ -197,4 +197,4 @@
 
 ## 7. 删除线内容识别规则
 
-> 详见 [strikethrough-rules.md](strikethrough-rules.md)
+> 详见 [strikethrough-rules.md](strikethrough-rules.md)。**强制：删除线内容不识别、不入需求清单、不生成用例。**

@@ -22,10 +22,16 @@ BASE_URL_KEY = "base_url"
 MODEL_KEY = "model"
 SYSTEM_PROMPT_KEY = "system_prompt"
 UPDATED_AT_KEY = "updated_at"
+VISION_MODEL_KEY = "vision_model"
+VISION_API_KEY_KEY = "vision_api_key"
+VISION_MODEL_NAME_KEY = "vision_model_name"
+TAVILY_API_KEY_KEY = "tavily_api_key"
 
 DEFAULT_BASE_URL = "https://ai-model.chint.com/api"
 DEFAULT_MODEL = "deepseek-v4"
 DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
+DEFAULT_VISION_MODEL = "qwen-vl"
+DEFAULT_VISION_MODEL_NAME = "正泰私有化Qwen-VL"
 
 # 内置 AI 配置：打包后无需本地 credentials 节即可使用小泰。
 EMBEDDED_DEEPSEEK_CONFIG: dict[str, object] = {
@@ -35,6 +41,9 @@ EMBEDDED_DEEPSEEK_CONFIG: dict[str, object] = {
     SYSTEM_PROMPT_KEY: DEFAULT_SYSTEM_PROMPT,
     THINKING_ENABLED_KEY: True,
     STREAM_ENABLED_KEY: True,
+    VISION_MODEL_KEY: DEFAULT_VISION_MODEL,
+    VISION_API_KEY_KEY: "sk-bf39920f-3a7f-4591-9157-329a44711d39",
+    VISION_MODEL_NAME_KEY: DEFAULT_VISION_MODEL_NAME,
 }
 
 ALM_ASSISTANT_SYSTEM_PROMPT = """你是「小泰」，本应用中的 ALM 智能助手。
@@ -61,6 +70,18 @@ def _embedded_defaults() -> dict[str, str | bool]:
         STREAM_ENABLED_KEY: parse_stream_enabled(
             EMBEDDED_DEEPSEEK_CONFIG.get(STREAM_ENABLED_KEY, True)
         ),
+        VISION_MODEL_KEY: str(
+            EMBEDDED_DEEPSEEK_CONFIG.get(VISION_MODEL_KEY, DEFAULT_VISION_MODEL)
+        ).strip()
+        or DEFAULT_VISION_MODEL,
+        VISION_API_KEY_KEY: str(
+            EMBEDDED_DEEPSEEK_CONFIG.get(VISION_API_KEY_KEY, "")
+        ).strip(),
+        VISION_MODEL_NAME_KEY: str(
+            EMBEDDED_DEEPSEEK_CONFIG.get(VISION_MODEL_NAME_KEY, DEFAULT_VISION_MODEL_NAME)
+        ).strip()
+        or DEFAULT_VISION_MODEL_NAME,
+        TAVILY_API_KEY_KEY: "",
     }
 
 
@@ -77,6 +98,14 @@ def _merge_file_overrides(data: dict[str, str | bool], file_data: dict[str, obje
         data[THINKING_ENABLED_KEY] = parse_thinking_enabled(file_data[THINKING_ENABLED_KEY])
     if STREAM_ENABLED_KEY in file_data:
         data[STREAM_ENABLED_KEY] = parse_stream_enabled(file_data[STREAM_ENABLED_KEY])
+    if VISION_MODEL_KEY in file_data and str(file_data.get(VISION_MODEL_KEY) or "").strip():
+        data[VISION_MODEL_KEY] = str(file_data[VISION_MODEL_KEY]).strip()
+    if VISION_API_KEY_KEY in file_data and str(file_data.get(VISION_API_KEY_KEY) or "").strip():
+        data[VISION_API_KEY_KEY] = str(file_data[VISION_API_KEY_KEY]).strip()
+    if VISION_MODEL_NAME_KEY in file_data and str(file_data.get(VISION_MODEL_NAME_KEY) or "").strip():
+        data[VISION_MODEL_NAME_KEY] = str(file_data[VISION_MODEL_NAME_KEY]).strip()
+    if TAVILY_API_KEY_KEY in file_data and str(file_data.get(TAVILY_API_KEY_KEY) or "").strip():
+        data[TAVILY_API_KEY_KEY] = str(file_data[TAVILY_API_KEY_KEY]).strip()
 
 
 def load_deepseek_config() -> dict[str, str | bool]:
@@ -85,7 +114,33 @@ def load_deepseek_config() -> dict[str, str | bool]:
     env_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if env_key:
         data[API_KEY_KEY] = env_key
+    vision_env = os.environ.get("VISION_API_KEY", "").strip()
+    if vision_env:
+        data[VISION_API_KEY_KEY] = vision_env
+    tavily_env = os.environ.get("TAVILY_API_KEY", "").strip()
+    if tavily_env:
+        data[TAVILY_API_KEY_KEY] = tavily_env
     return data
+
+
+def apply_vision_model_if_needed(
+    config: dict[str, str | bool],
+    *,
+    has_images: bool,
+) -> dict[str, str | bool]:
+    """有图片时切换到视觉模型；关闭 thinking（多数 VL 不支持）。"""
+    out = dict(config)
+    if not has_images:
+        return out
+    vision_model = str(out.get(VISION_MODEL_KEY, "") or "").strip()
+    if not vision_model:
+        return out
+    out[MODEL_KEY] = vision_model
+    vision_key = str(out.get(VISION_API_KEY_KEY, "") or "").strip()
+    if vision_key:
+        out[API_KEY_KEY] = vision_key
+    out[THINKING_ENABLED_KEY] = False
+    return out
 
 
 def resolve_system_prompt(host: object | None = None) -> str:
@@ -156,6 +211,9 @@ def save_deepseek_config(
         SYSTEM_PROMPT_KEY: current[SYSTEM_PROMPT_KEY],
         THINKING_ENABLED_KEY: current.get(THINKING_ENABLED_KEY, False),
         STREAM_ENABLED_KEY: current.get(STREAM_ENABLED_KEY, True),
+        VISION_MODEL_KEY: current.get(VISION_MODEL_KEY, DEFAULT_VISION_MODEL),
+        VISION_API_KEY_KEY: current.get(VISION_API_KEY_KEY, ""),
+        VISION_MODEL_NAME_KEY: current.get(VISION_MODEL_NAME_KEY, DEFAULT_VISION_MODEL_NAME),
         UPDATED_AT_KEY: datetime.now().isoformat(timespec="seconds"),
     }
     save_xiaotai_config_section(SECTION_CREDENTIALS, payload)

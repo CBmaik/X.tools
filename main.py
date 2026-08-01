@@ -14,9 +14,7 @@ bootstrap_qt_dpi_environment()
 
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import QTimer, QUrl
-from PyQt6.QtGui import QDesktopServices, QFont
-
-from utils.qt_font_utils import ensure_positive_point_size
+from PyQt6.QtGui import QDesktopServices
 
 
 def _read_app_version_from_resources(path_manager) -> str:
@@ -69,6 +67,31 @@ def _show_startup_failure_dialog(_app, exc: BaseException, informative: Optional
 def main():
     os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.screen=false")
 
+    # WebEngine 仅测试管理内嵌浏览器需要；打包默认关闭测试管理时不拉入 ~150MB+ 引擎。
+    try:
+        from components.common.feature_code_store import is_test_mgmt_enabled
+
+        _need_webengine = bool(is_test_mgmt_enabled())
+    except Exception:
+        _need_webengine = not getattr(sys, "frozen", False)
+
+    if _need_webengine:
+        # 降低嵌入式 Chromium 对 TLS/握手失败的 stderr 刷屏（不影响页面功能）
+        os.environ.setdefault(
+            "QTWEBENGINE_CHROMIUM_FLAGS",
+            "--disable-logging --log-level=3",
+        )
+        # WebEngine 要求在 QApplication 创建前共享 OpenGL 上下文（或先 import）。
+        from PyQt6.QtCore import QCoreApplication, Qt as _Qt
+
+        QCoreApplication.setAttribute(
+            _Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True
+        )
+        try:
+            import PyQt6.QtWebEngineWidgets  # noqa: F401
+        except Exception:
+            pass
+
     app = QApplication(sys.argv)
     try:
         from components.scrollbar_helper import install_global_scrollbars
@@ -85,12 +108,10 @@ def main():
     from utils.qt_main_thread import ensure_main_thread_dispatcher
 
     ensure_main_thread_dispatcher(app)
-    from utils.design_tokens import font_stack
+    from utils.design_tokens import CHAT_APP_PT
+    from utils.qt_font_utils import make_ui_font
 
-    ui_font = QFont()
-    ui_font.setFamilies([f.strip('"') for f in font_stack("ui").replace("'", "").split(", ")])
-    ui_font.setPointSize(10)
-    app.setFont(ensure_positive_point_size(ui_font, default_pt=10))
+    app.setFont(make_ui_font(point_size=CHAT_APP_PT))
 
     app.setApplicationName("X.tools")
     app.setOrganizationName("X.tools")

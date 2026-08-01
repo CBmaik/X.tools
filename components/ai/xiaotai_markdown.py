@@ -12,6 +12,7 @@ from components.ai.xiaotai_mermaid_charts import (
     mermaid_pie_block_to_html,
 )
 from components.alm.theme_bridge import global_theme_manager
+from utils.design_tokens import CHAT_BODY_PX, CHAT_CODE_PX, font_stack
 
 
 def _escape_table_cell(text: str) -> str:
@@ -56,11 +57,23 @@ def _pad_row(row: list[str], width: int) -> list[str]:
 
 
 def _inline_markdown(text: str) -> str:
-    """行内 Markdown：粗体、斜体、行内代码、链接。"""
-    escaped = html.escape(text)
+    """行内 Markdown：代码 → 链接 → 粗体 → 删除线 → 斜体 → 裸 URL；支持 <br>。"""
+    normalized = re.sub(
+        r"<br\s*/?>",
+        "\n",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
+    escaped = html.escape(normalized)
+    # 显式链接（http/https/file/tm-open）
     escaped = re.sub(
-        r"\[([^\]]+)\]\((https?://[^)]+)\)",
-        r'<a href="\2" style="color:inherit;">\1</a>',
+        r"\[([^\]]+)\]\(((?:https?|file|tm-open)://[^)]+)\)",
+        r'<a href="\2">\1</a>',
+        escaped,
+    )
+    escaped = re.sub(
+        r"`([^`]+)`",
+        r'<code class="xm-code">\1</code>',
         escaped,
     )
     escaped = re.sub(
@@ -69,16 +82,27 @@ def _inline_markdown(text: str) -> str:
         escaped,
     )
     escaped = re.sub(
+        r"~~(.+?)~~",
+        r'<del class="xm-del">\1</del>',
+        escaped,
+    )
+    escaped = re.sub(
         r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)",
         r"<em>\1</em>",
         escaped,
     )
     escaped = re.sub(
-        r"`([^`]+)`",
-        r'<code class="xm-code">\1</code>',
+        r"(?<![A-Za-z0-9_])_(?!_)(.+?)(?<!_)_(?![A-Za-z0-9_])",
+        r"<em>\1</em>",
         escaped,
     )
-    return escaped
+    # 裸 URL（避开已在 href/标签内的）
+    escaped = re.sub(
+        r'(?<![="\'>])(https?://[^\s<>"\']+)',
+        r'<a href="\1">\1</a>',
+        escaped,
+    )
+    return escaped.replace("\n", "<br/>")
 
 
 def _notice_html(line: str) -> str | None:
@@ -199,6 +223,19 @@ def _cell_align_attr(index: int, numeric_cols: set[int] | None) -> str:
     return ' style="text-align:right;"'
 
 
+def _cell_class_attr(index: int, table_class: str) -> str:
+    """用 class 代替 :first-child 等伪类，避免 Qt 整表样式失效。"""
+    classes: list[str] = []
+    if "workload" in (table_class or ""):
+        if index == 0:
+            classes.append("xm-col-idx")
+        elif index == 1:
+            classes.append("xm-col-name")
+    if not classes:
+        return ""
+    return f' class="{" ".join(classes)}"'
+
+
 def _rows_to_table_html(
     rows: list[list[str]],
     *,
@@ -228,19 +265,27 @@ def _rows_to_table_html(
         head_html = (
             "<thead><tr>"
             + "".join(
-                f"<th{_cell_align_attr(i, numeric_cols)}>{_inline_markdown(cell)}</th>"
+                f"<th{_cell_class_attr(i, table_class)}{_cell_align_attr(i, numeric_cols)}>"
+                f"{_inline_markdown(cell)}</th>"
                 for i, cell in enumerate(header)
             )
             + "</tr></thead>"
         )
     body_html = ""
+    last_index = len(body) - 1
     for row_index, row in enumerate(body):
         cells = _pad_row(row, width)
-        row_class = " xm-row-focus" if highlight_rows and row_index in highlight_rows else ""
+        classes = ["xm-tr"]
+        if highlight_rows and row_index in highlight_rows:
+            classes.append("xm-row-focus")
+        if row_index == last_index:
+            classes.append("xm-tr-last")
+        row_class = " ".join(classes)
         body_html += (
-            f'<tr class="xm-tr{row_class}">'
+            f'<tr class="{row_class}">'
             + "".join(
-                f"<td{_cell_align_attr(i, numeric_cols)}>{_inline_markdown(cell)}</td>"
+                f"<td{_cell_class_attr(i, table_class)}{_cell_align_attr(i, numeric_cols)}>"
+                f"{_inline_markdown(cell)}</td>"
                 for i, cell in enumerate(cells)
             )
             + "</tr>"
@@ -289,22 +334,102 @@ def _markdown_table_to_html(lines: list[str], *, table_meta: dict[str, Any] | No
     )
 
 
+def _leading_indent_level(raw_line: str) -> int:
+    spaces = 0
+    for ch in str(raw_line or ""):
+        if ch == " ":
+            spaces += 1
+        elif ch == "\t":
+            spaces += 2
+        else:
+            break
+    return min(spaces // 2, 3)
+
+
+def _render_nested_list(items: list[tuple[int, str, str]]) -> str:
+    """items: (level, 'ul'|'ol', inner_html) → 嵌套 ul/ol HTML。"""
+    if not items:
+        return ""
+
+    def build(start: int, level: int) -> tuple[str, int]:
+        kind = items[start][1]
+        tag = "ol" if kind == "ol" else "ul"
+        cls = "xm-list xm-list-ol" if kind == "ol" else "xm-list xm-list-ul"
+        if level > 0:
+            cls += f" xm-list-nest-{min(level, 3)}"
+        chunks: list[str] = []
+        i = start
+        while i < len(items) and items[i][0] == level:
+            if items[i][1] != kind:
+                break
+            inner = items[i][2]
+            i += 1
+            if i < len(items) and items[i][0] > level:
+                child_html, i = build(i, level + 1)
+                inner = f"{inner}{child_html}"
+            chunks.append(f"<li class='xm-li'>{inner}</li>")
+        return f'<{tag} class="{cls}">{"".join(chunks)}</{tag}>', i
+
+    out: list[str] = []
+    idx = 0
+    while idx < len(items):
+        # 跳过异常更深层，按当前项层级起步
+        html, idx = build(idx, items[idx][0])
+        out.append(html)
+    return "".join(out)
+
+
+def _parse_list_item(stripped: str) -> tuple[str, str] | None:
+    """返回 (kind, inner_html)；非列表项返回 None。"""
+    task = re.match(r"^[-*•]\s+\[([ xX])\]\s+(.+)$", stripped)
+    if task:
+        checked = task.group(1).lower() == "x"
+        mark = "☑" if checked else "☐"
+        inner = (
+            f'<span class="xm-task">{mark}</span> '
+            f"{_inline_markdown(task.group(2))}"
+        )
+        return "ul", inner
+    ordered = re.match(r"^(\d+)[.)]\s+(.+)$", stripped)
+    if ordered:
+        return "ol", _inline_markdown(ordered.group(2))
+    bullet = re.match(r"^[-*•]\s+(.+)$", stripped)
+    if bullet:
+        return "ul", _inline_markdown(bullet.group(1))
+    return None
+
+
+def prepare_streaming_markdown_source(text: str) -> str:
+    """流式未闭合 fence 时临时补闭合，避免半截代码块弄乱 HTML。"""
+    body = str(text or "")
+    if len(re.findall(r"^```", body, re.MULTILINE)) % 2 == 1:
+        body = body.rstrip() + "\n```"
+    return body
+
+
+def plain_or_markdown_html(text: str, *, streaming: bool = False) -> str:
+    """按 gate 渲染 Markdown，否则转义纯文本；供用户/思考/助手共用。"""
+    body = str(text or "")
+    if text_needs_markdown_render(body):
+        src = prepare_streaming_markdown_source(body) if streaming else body
+        inner = _markdown_block_to_html(src)
+        if inner:
+            return inner
+    escaped = html.escape(body).replace("\n", "<br/>")
+    return f'<div class="xm-plain-stream">{escaped}</div>'
+
+
 def _markdown_block_to_html(block: str) -> str:
     lines = block.split("\n")
     parts: list[str] = []
-    list_kind: str | None = None
-    list_items: list[str] = []
+    list_items: list[tuple[int, str, str]] = []
     index = 0
 
     def flush_list() -> None:
-        nonlocal list_kind, list_items
+        nonlocal list_items
         if not list_items:
             return
-        tag = "ol" if list_kind == "ol" else "ul"
-        list_class = "xm-list xm-list-ol" if list_kind == "ol" else "xm-list xm-list-ul"
-        items = "".join(f"<li class='xm-li'>{item}</li>" for item in list_items)
-        parts.append(f'<{tag} class="{list_class}">{items}</{tag}>')
-        list_kind = None
+        parts.append(_render_nested_list(list_items))
         list_items = []
 
     while index < len(lines):
@@ -427,12 +552,19 @@ def _markdown_block_to_html(block: str) -> str:
             index += 1
             continue
 
-        if stripped.startswith("> "):
+        if stripped.startswith(">"):
             flush_list()
-            parts.append(
-                f'<blockquote class="xm-quote">{_inline_markdown(stripped[2:])}</blockquote>'
-            )
-            index += 1
+            quote_bits: list[str] = []
+            while index < len(lines):
+                q = lines[index].rstrip()
+                qs = q.strip()
+                if not qs.startswith(">"):
+                    break
+                body = re.sub(r"^>\s?", "", qs)
+                quote_bits.append(_inline_markdown(body) if body else "")
+                index += 1
+            inner = "<br/>".join(quote_bits)
+            parts.append(f'<blockquote class="xm-quote">{inner}</blockquote>')
             continue
 
         heading = re.match(r"^(#{1,6})\s+(.+)$", stripped)
@@ -446,21 +578,11 @@ def _markdown_block_to_html(block: str) -> str:
             index += 1
             continue
 
-        ordered = re.match(r"^(\d+)[.)]\s+(.+)$", stripped)
-        if ordered:
-            if list_kind not in {None, "ol"}:
-                flush_list()
-            list_kind = "ol"
-            list_items.append(_inline_markdown(ordered.group(2)))
-            index += 1
-            continue
-
-        bullet = re.match(r"^[-*•]\s+(.+)$", stripped)
-        if bullet:
-            if list_kind not in {None, "ul"}:
-                flush_list()
-            list_kind = "ul"
-            list_items.append(_inline_markdown(bullet.group(1)))
+        parsed = _parse_list_item(stripped)
+        if parsed is not None:
+            kind, inner = parsed
+            level = _leading_indent_level(raw)
+            list_items.append((level, kind, inner))
             index += 1
             continue
 
@@ -537,9 +659,35 @@ def text_needs_markdown_render(text: str) -> bool:
     body = str(text or "")
     if not body:
         return False
-    if any(marker in body for marker in ("|", "```", "【", "**", "---", "<!--")):
+    if any(
+        marker in body
+        for marker in (
+            "|",
+            "```",
+            "【",
+            "**",
+            "~~",
+            "---",
+            "<!--",
+            "](",
+            "![",
+            "`",
+        )
+    ):
         return True
-    return bool(re.search(r"^#{1,6}\s", body, re.MULTILINE))
+    if re.search(r"^#{1,6}\s", body, re.MULTILINE):
+        return True
+    if re.search(
+        r"^(\s*[-*•]\s+(\[[ xX]\]\s+)?|\s*\d+[.)]\s+|\s*>\s?)",
+        body,
+        re.MULTILINE,
+    ):
+        return True
+    if re.search(r"(?<![A-Za-z0-9_])_[^_\s].+?_(?![A-Za-z0-9_])", body):
+        return True
+    if re.search(r"https?://\S+", body):
+        return True
+    return False
 
 
 def _unwrap_xm_chat_inner(full_html: str) -> str:
@@ -584,12 +732,13 @@ def build_assistant_message_html(
     """助手单条消息 HTML（含标签与卡片）。"""
     body = str(body_plain or "")
     use_markdown = text_needs_markdown_render(body) if markdown is None else markdown
+    caret = '<span class="xm-cursor">▍</span>' if cursor else ""
     if use_markdown:
-        inner = _markdown_block_to_html(body)
+        src = prepare_streaming_markdown_source(body) if cursor else body
+        inner = _markdown_block_to_html(src) + caret
     else:
         escaped = html.escape(body).replace("\n", "<br/>")
-        tail = '<span class="xm-cursor">▍</span>' if cursor else ""
-        inner = f'<div class="xm-plain-stream">{escaped}{tail}</div>'
+        inner = f'<div class="xm-plain-stream">{escaped}{caret}</div>'
     return (
         '<div class="xm-assistant-row">'
         '<div class="xm-assistant">小泰</div>'
@@ -602,16 +751,18 @@ def compose_chat_html(prefix_html: str, assistant_html: str) -> str:
     return f'<div class="xm-chat">{prefix_html}{assistant_html}</div>'
 
 
-def xiaotai_markdown_document_style() -> str:
+def xiaotai_markdown_document_style(*, variant: str = "chat") -> str:
     t = global_theme_manager.tokens
-    return f"""
+    ui = font_stack("ui")
+    mono = font_stack("mono")
+    base = f"""
     body {{
         color: {t.text_primary};
-        font-size: 14px;
-        line-height: 1.65;
-        font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+        font-size: {CHAT_BODY_PX}px;
+        line-height: 1.7;
+        font-family: {ui};
         margin: 0;
-        padding: 2px 4px 6px 4px;
+        padding: 0;
     }}
     .xm-chat {{ margin: 0; padding: 0; }}
     .xm-user-row {{
@@ -620,9 +771,10 @@ def xiaotai_markdown_document_style() -> str:
     }}
     .xm-user-label {{
         color: {t.text_muted};
-        font-size: 10px;
+        font-size: 11px;
         font-weight: 500;
         margin: 0 0 3px 0;
+        letter-spacing: 0.02em;
     }}
     .xm-user-bubble {{
         display: inline-block;
@@ -631,16 +783,18 @@ def xiaotai_markdown_document_style() -> str:
         background: {t.accent_soft};
         border: none;
         border-radius: 12px 12px 2px 12px;
-        padding: 6px 11px;
+        padding: 8px 12px;
         color: {t.text_primary};
-        font-size: 13px;
+        font-size: {CHAT_BODY_PX}px;
+        line-height: 1.7;
+        font-family: {ui};
     }}
     .xm-assistant-row {{
         margin: 6px 0 10px 0;
     }}
     .xm-assistant {{
         color: {t.text_muted};
-        font-size: 10px;
+        font-size: 11px;
         font-weight: 500;
         margin: 0 0 4px 2px;
         letter-spacing: 0.02em;
@@ -654,12 +808,9 @@ def xiaotai_markdown_document_style() -> str:
     }}
     .xm-assistant-body {{
         margin: 0;
-    }}
-    .xm-assistant-body > *:first-child {{
-        margin-top: 0 !important;
-    }}
-    .xm-assistant-body > *:last-child {{
-        margin-bottom: 0 !important;
+        font-family: {ui};
+        font-size: {CHAT_BODY_PX}px;
+        line-height: 1.7;
     }}
     .xm-thinking-wrap {{
         margin: 10px 0;
@@ -677,6 +828,8 @@ def xiaotai_markdown_document_style() -> str:
         line-height: 1.7;
         word-break: break-word;
         white-space: normal;
+        font-family: {ui};
+        font-size: {CHAT_BODY_PX}px;
     }}
     .xm-cursor {{
         color: {t.accent};
@@ -693,13 +846,16 @@ def xiaotai_markdown_document_style() -> str:
     .xm-thinking-body {{
         color: {t.text_secondary};
         font-size: 13px;
+        line-height: 1.65;
+        font-family: {ui};
     }}
     .xm-notice {{
         margin: 8px 0;
         padding: 8px 12px;
         border-radius: 8px;
         font-size: 13px;
-        line-height: 1.5;
+        line-height: 1.55;
+        font-family: {ui};
     }}
     .xm-notice-info {{
         background: {t.accent_soft};
@@ -731,9 +887,11 @@ def xiaotai_markdown_document_style() -> str:
     }}
     .xm-quote {{
         margin: 6px 0 10px 0;
-        padding: 6px 12px;
-        border-left: 3px solid {t.alm_table_border};
+        padding: 4px 0 4px 12px;
+        border-left: 2px solid {t.alm_table_border};
         color: {t.text_secondary};
+        line-height: 1.65;
+        background: transparent;
     }}
     .xm-hr {{
         border: none;
@@ -744,36 +902,45 @@ def xiaotai_markdown_document_style() -> str:
         color: {t.link_accent};
         text-decoration: none;
     }}
-    .xm-p {{ margin: 0 0 10px 0; line-height: 1.7; }}
+    .xm-p {{
+        margin: 0 0 10px 0;
+        line-height: 1.7;
+        font-size: {CHAT_BODY_PX}px;
+    }}
     .xm-h1 {{
         color: {t.text_primary};
         font-size: 17px;
         font-weight: 700;
         margin: 4px 0 10px 0;
-        line-height: 1.35;
-        padding-bottom: 6px;
-        border-bottom: 1px solid {t.alm_table_border};
+        line-height: 1.4;
+        padding: 0;
+        border: none;
+        letter-spacing: -0.01em;
     }}
     .xm-h2 {{
         color: {t.text_primary};
         font-size: 15px;
         font-weight: 700;
-        margin: 16px 0 8px 0;
-        line-height: 1.4;
+        margin: 14px 0 8px 0;
+        line-height: 1.45;
+        padding: 0;
+        border: none;
     }}
     .xm-h3 {{
         color: {t.text_primary};
         font-size: 14px;
-        font-weight: 700;
-        margin: 14px 0 6px 0;
-        line-height: 1.4;
+        font-weight: 650;
+        margin: 12px 0 6px 0;
+        line-height: 1.45;
+        padding: 0;
+        border: none;
     }}
     .xm-h4 {{
         color: {t.text_primary};
         font-size: 14px;
-        font-weight: 700;
-        margin: 14px 0 8px 0;
-        line-height: 1.4;
+        font-weight: 600;
+        margin: 12px 0 6px 0;
+        line-height: 1.45;
     }}
     .xm-h5 {{
         color: {t.text_secondary};
@@ -794,12 +961,9 @@ def xiaotai_markdown_document_style() -> str:
         margin: 12px 0 6px 0;
     }}
     .xm-section-num {{
-        display: flex;
-        align-items: baseline;
-        gap: 8px;
+        margin: 0;
     }}
     .xm-section-badge {{
-        flex-shrink: 0;
         display: inline-block;
         min-width: 1.4em;
         text-align: center;
@@ -810,6 +974,7 @@ def xiaotai_markdown_document_style() -> str:
         border: 1px solid {t.accent_border};
         border-radius: 4px;
         padding: 1px 6px;
+        margin-right: 8px;
         line-height: 1.3;
     }}
     .xm-list {{
@@ -824,26 +989,36 @@ def xiaotai_markdown_document_style() -> str:
         list-style-type: decimal;
         padding-left: 1.6em;
     }}
+    .xm-list-nest-1, .xm-list-nest-2, .xm-list-nest-3 {{
+        margin: 4px 0 4px 0;
+    }}
     .xm-li {{
-        margin: 6px 0;
-        line-height: 1.65;
+        margin: 5px 0;
+        line-height: 1.7;
         padding-left: 2px;
     }}
-    .xm-list li::marker {{
+    .xm-task {{
         color: {t.text_secondary};
+        font-size: 13px;
+    }}
+    .xm-del {{
+        color: {t.text_secondary};
+        text-decoration: line-through;
     }}
     .xm-table-wrap {{
         margin: 8px 0 12px 0;
         overflow-x: auto;
+        -qt-block-indent: 0;
         border-radius: 8px;
         border: 1px solid {t.alm_table_border};
-        scrollbar-width: thin;
+        max-width: 100%;
     }}
     table.xm-table {{
         border-collapse: collapse;
-        width: 100%;
-        min-width: 240px;
+        width: max-content;
+        min-width: 100%;
         font-size: 13px;
+        font-family: {ui};
         background: {t.popup_bg};
     }}
     table.xm-table th {{
@@ -854,33 +1029,32 @@ def xiaotai_markdown_document_style() -> str:
         padding: 8px 10px;
         border-bottom: 1px solid {t.alm_table_header_border};
         white-space: nowrap;
+        max-width: 280px;
     }}
     table.xm-table td {{
         color: {t.text_primary};
         padding: 7px 10px;
         border-bottom: 1px solid {t.row_divider};
         vertical-align: top;
+        max-width: 320px;
+        white-space: normal;
+        line-height: 1.5;
     }}
-    table.xm-table tbody tr:nth-child(even) td {{
-        background: {t.row_even};
-    }}
-    table.xm-table tbody tr:nth-child(odd) td {{
-        background: {t.row_odd};
-    }}
-    table.xm-table tbody tr:last-child td {{
+    /* Qt 不支持 nth-child / 不可靠 last-child；用 class 代替 */
+    table.xm-table tbody tr.xm-tr-last td {{
         border-bottom: none;
     }}
     table.xm-table tbody tr.xm-row-focus td {{
         background: {t.accent_soft} !important;
         border-bottom-color: {t.accent_border};
     }}
-    table.xm-table-workload th:first-child,
-    table.xm-table-workload td:first-child {{
+    table.xm-table-workload th.xm-col-idx,
+    table.xm-table-workload td.xm-col-idx {{
         text-align: center;
         width: 3.2em;
     }}
-    table.xm-table-workload th:nth-child(2),
-    table.xm-table-workload td:nth-child(2) {{
+    table.xm-table-workload th.xm-col-name,
+    table.xm-table-workload td.xm-col-name {{
         text-align: left;
         min-width: 5.5em;
     }}
@@ -902,8 +1076,9 @@ def xiaotai_markdown_document_style() -> str:
         background: {t.code_bg};
         color: {t.code_text};
         border: 1px solid {t.code_border};
-        font-family: Consolas, "Cascadia Mono", monospace;
-        font-size: 12px;
+        font-family: {mono};
+        font-size: {CHAT_CODE_PX}px;
+        line-height: 1.55;
         white-space: pre-wrap;
     }}
     code.xm-code {{
@@ -912,9 +1087,50 @@ def xiaotai_markdown_document_style() -> str:
         border: 1px solid {t.code_border};
         border-radius: 4px;
         padding: 1px 5px;
-        font-family: Consolas, "Cascadia Mono", monospace;
-        font-size: 12px;
+        font-family: {mono};
+        font-size: {CHAT_CODE_PX}px;
     }}
     strong {{ color: {t.text_primary}; font-weight: 700; }}
-    em {{ color: {t.text_secondary}; }}
+    em {{ color: {t.text_secondary}; font-style: italic; }}
     """
+    if str(variant or "").strip().lower() != "document":
+        return base
+    return (
+        base
+        + f"""
+    .xm-doc {{
+        padding: 0;
+        max-width: 100%;
+    }}
+    .xm-doc .xm-h1 {{
+        font-size: 20px;
+        margin: 0 0 14px 0;
+        padding: 0;
+        border: none;
+    }}
+    .xm-doc .xm-h2 {{
+        font-size: 16px;
+        margin: 18px 0 10px 0;
+    }}
+    .xm-doc .xm-h3 {{
+        font-size: 15px;
+        margin: 16px 0 8px 0;
+    }}
+    .xm-doc .xm-table-wrap {{
+        margin: 12px 0 16px 0;
+        overflow-x: auto;
+    }}
+    .xm-doc table.xm-table {{
+        width: max-content;
+        min-width: 100%;
+        font-size: 12px;
+    }}
+    .xm-doc table.xm-table th,
+    .xm-doc table.xm-table td {{
+        padding: 8px 12px;
+    }}
+    .xm-doc .xm-p {{
+        margin: 0 0 12px 0;
+    }}
+    """
+    )

@@ -53,6 +53,19 @@ FontKind = Literal["ui", "mono"]
 ShadowName = Literal["sm", "md", "window"]
 MotionDurationName = Literal["tab", "capsule_slide"]
 
+# 对话区字号刻度（px；写入 QTextDocument 时由 normalize_stylesheet_fonts 转 pt）
+CHAT_BODY_PX = 14
+CHAT_META_PX = 11
+CHAT_THINKING_PX = 13
+CHAT_CODE_PX = 12
+CHAT_TITLE_PX = 16
+CHAT_APP_PT = 10.5  # 应用默认字号（略大于 10，中文更清晰）
+
+# 对话区间距（过程紧 / 结果疏 / 回合间隔）
+CHAT_GAP_PROCESS = 2
+CHAT_GAP_RESULT = 16
+CHAT_GAP_TURN = 10
+
 
 class ShadowSpec(TypedDict):
     """自绘投影规格：pad 为透明边距，blur_steps 为软化层数。"""
@@ -161,8 +174,15 @@ _RADIUS: dict[str, int] = {
 _SPACING: dict[str, int] = {"xs": 4, "sm": 8, "md": 16, "lg": 24, "xl": 32}
 _MOTION_DURATION: dict[str, int] = {"tab": 160, "capsule_slide": 220}
 
-_FONT_UI = '"Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif'
-_FONT_MONO = "Consolas, 'Cascadia Mono', 'Courier New', monospace"
+# 中文优先：避免 Segoe 拉丁 + YaHei 汉字笔画粗细割裂
+_FONT_UI = (
+    '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", '
+    '"Segoe UI Variable Text", "Segoe UI", sans-serif'
+)
+_FONT_MONO = (
+    '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", '
+    '"Microsoft YaHei UI", monospace'
+)
 
 # 强调色按钮列表（浅色变换时保护白字）
 ACCENT_BG_HEX = frozenset(
@@ -225,6 +245,21 @@ def motion_duration(name: MotionDurationName = "tab") -> int:
 
 def font_stack(kind: FontKind = "ui") -> str:
     return _FONT_MONO if kind == "mono" else _FONT_UI
+
+
+def font_families(kind: FontKind = "ui") -> list[str]:
+    """解析 font_stack 为 QFont.setFamilies 可用的族名列表。"""
+    raw = font_stack(kind)
+    out: list[str] = []
+    for part in raw.split(","):
+        name = part.strip().strip('"').strip("'")
+        if not name:
+            continue
+        low = name.lower()
+        if low in {"sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui"}:
+            continue
+        out.append(name)
+    return out
 
 
 def shadow_spec(name: ShadowName, *, dark: bool | None = None) -> ShadowSpec:

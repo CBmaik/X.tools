@@ -1,5 +1,6 @@
 # Runtime dependencies for X.tools (PyQt6 MQTT desktop app)
 PyQt6
+PyQt6-WebEngine
 paho-mqtt
 PyYAML
 requests
@@ -8,9 +9,17 @@ pycryptodome
 orjson
 openai
 playwright
+python-docx
+pypdf
+openpyxl
+Pillow
+rapidocr-onnxruntime
 
 # Packaging
 pyinstaller
 
 # ALM browser login: after pip install, run:
 #   playwright install chromium
+
+# Embedded Chromium for 测试管理「浏览器」页签:
+#   pip install PyQt6-WebEngine

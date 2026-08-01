@@ -90,3 +90,25 @@ def test_bold_header_font_no_warning():
 
     msgs = _capture_qt_messages(_run)
     assert not any("Point size" in m or "setPointSize" in m for m in msgs)
+
+
+def test_make_ui_font_chinese_first():
+    _qapp()
+    from utils.design_tokens import font_families, font_stack
+    from utils.qt_font_utils import make_ui_font
+
+    families = font_families("ui")
+    assert families[0] == "Microsoft YaHei UI"
+    assert "Segoe UI" in families
+    assert "Microsoft YaHei UI" in font_stack("ui")
+    font = make_ui_font(point_size=10.5)
+    assert font.pointSizeF() > 0
+    assert QFontMetrics(font).height() > 0
+
+
+def test_normalize_stylesheet_fonts_decimal_px():
+    from utils.qt_font_utils import normalize_stylesheet_fonts
+
+    out = normalize_stylesheet_fonts("body { font-size: 14px; }")
+    assert "pt" in out
+    assert "px" not in out

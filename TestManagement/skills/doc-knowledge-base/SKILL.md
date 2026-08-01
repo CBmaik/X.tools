@@ -4,14 +4,14 @@ description: >-
   管理多项目需求文档的结构化存储、查询、跨项目关联分析与版本对比，数据以本地 JSON 文件按模块拆分存储。当用户要求查看项目、查询需求、跨项目搜索、对比版本、分析关联，或在 web-test-case 生成用例时自动触发需求持久化时使用。基于摘要索引按需加载模块文件，支持版本归档与活跃度分级，增量模式下复用历史需求作为上下文参考。关键词：知识库、需求存储、版本对比、跨项目关联、JSON、增量模式、上下文感知、knowledge base、requirements storage。
 license: MIT
 compatibility: >-
-  完全依赖当前环境的原生能力（LLM 语义理解 + 文件读写 + Grep 关键词搜索），不需要任何外部模型、向量数据库或脚本。与 web-test-case 联动时共享 knowledge-base/data/ 目录。
+  依赖宿主 Agent Tools：write_file / read_file / list_files（知识库 JSON 读写与检索）；与 web-test-case 联动时共享 knowledge-base/data/ 目录。不需要外部向量库或脚本。
 metadata:
   version: 1.0.0
   author: test-case-workflow
   last_updated: 2026-07-22
   storage: knowledge-base/data/
   dependencies:
-    - ../web-test-case/SKILL.md
+    - ../shared/kb-contract.md
 ---
 
 # 多项目需求知识库

@@ -197,7 +197,17 @@ class WindowControls(QWidget):
         return getattr(self.main_window, "right_panel_collapse_manager", None)
 
     def sync_sidebar_button(self):
-        """根据右侧容器展开/收起状态更新提示与图标态。"""
+        """根据右侧容器 / 测试管理功能容器状态更新提示与图标态。"""
+        workspace = self._active_test_mgmt_workspace()
+        if workspace is not None:
+            expanded = bool(workspace.is_tools_panel_expanded())
+            self.sidebar_btn.setToolTip(
+                "收起功能容器" if expanded else "展开功能容器"
+            )
+            setter = getattr(self.sidebar_btn, "set_sidebar_expanded", None)
+            if callable(setter):
+                setter(expanded)
+            return
         mgr = self._right_panel_collapse_manager()
         collapsed = bool(getattr(mgr, "is_collapsed", False)) if mgr is not None else False
         self.sidebar_btn.setToolTip("展开右侧容器" if collapsed else "收起右侧容器")
@@ -206,7 +216,12 @@ class WindowControls(QWidget):
             setter(not collapsed)
 
     def toggle_right_panel(self):
-        """切换右侧整体容器展开/收起。"""
+        """切换右侧整体容器 / 测试管理功能容器展开收起。"""
+        workspace = self._active_test_mgmt_workspace()
+        if workspace is not None:
+            workspace.toggle_tools_panel()
+            self.sync_sidebar_button()
+            return
         mgr = self._right_panel_collapse_manager()
         if mgr is None:
             return
@@ -214,6 +229,21 @@ class WindowControls(QWidget):
         if callable(toggle):
             toggle()
         self.sync_sidebar_button()
+
+    def _active_test_mgmt_workspace(self):
+        """当前内容页为测试管理时返回 workspace，否则 None。"""
+        mw = self.main_window
+        if mw is None:
+            return None
+        workspace = getattr(mw, "test_mgmt_workspace", None)
+        if workspace is None:
+            return None
+        stack = getattr(mw, "content_stack", None)
+        if stack is None:
+            return None
+        if stack.currentWidget() is workspace:
+            return workspace
+        return None
 
     # 兼容旧调用名
     def toggle_sidebar(self):

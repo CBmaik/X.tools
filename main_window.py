@@ -466,14 +466,20 @@ class MainWindow(AiPageMixin, WindowBase):
             ph_layout.addWidget(ph_hint)
             self.content_stack.addWidget(self._bi_placeholder)  # 3 = BI placeholder
 
+            from components.common.feature_code_store import is_test_mgmt_enabled
+
             self.test_mgmt_workspace = None
-            self._test_mgmt_placeholder = QWidget(self)
-            tm_layout = QVBoxLayout(self._test_mgmt_placeholder)
-            tm_layout.setContentsMargins(0, 0, 0, 0)
-            tm_hint = QLabel("测试管理将在首次打开时加载…", self._test_mgmt_placeholder)
-            tm_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            tm_layout.addWidget(tm_hint)
-            self.content_stack.addWidget(self._test_mgmt_placeholder)  # 4 = test_mgmt
+            self._test_mgmt_placeholder = None
+            if is_test_mgmt_enabled():
+                self._test_mgmt_placeholder = QWidget(self)
+                tm_layout = QVBoxLayout(self._test_mgmt_placeholder)
+                tm_layout.setContentsMargins(0, 0, 0, 0)
+                tm_hint = QLabel(
+                    "测试管理将在首次打开时加载…", self._test_mgmt_placeholder
+                )
+                tm_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                tm_layout.addWidget(tm_hint)
+                self.content_stack.addWidget(self._test_mgmt_placeholder)  # 4 = test_mgmt
             main_layout.addWidget(self.content_stack)
 
             # 分割线 handle 延迟高亮：使用可复用过滤器
@@ -490,7 +496,10 @@ class MainWindow(AiPageMixin, WindowBase):
             self.sidebar.set_perf_icon_clicked_callback(self._show_perf_workspace)
             self.sidebar.set_alm_icon_clicked_callback(self._show_alm_workspace)
             self.sidebar.set_bi_icon_clicked_callback(self._show_bi_workspace)
-            self.sidebar.set_test_mgmt_icon_clicked_callback(self._show_test_mgmt_workspace)
+            if is_test_mgmt_enabled():
+                self.sidebar.set_test_mgmt_icon_clicked_callback(
+                    self._show_test_mgmt_workspace
+                )
             self.sidebar.set_active_button('mqtt')
             self.mqtt_tab_manager.tab_changed.connect(self.on_tab_changed)
 
@@ -553,6 +562,10 @@ class MainWindow(AiPageMixin, WindowBase):
         return workspace
 
     def _show_alm_workspace(self) -> None:
+        from components.common.feature_code_store import is_tab_unlocked
+
+        if not is_tab_unlocked("alm"):
+            return
         workspace = self._ensure_alm_workspace()
         stack = getattr(self, "content_stack", None)
         if stack is not None and workspace is not None:
@@ -623,6 +636,10 @@ class MainWindow(AiPageMixin, WindowBase):
         return workspace
 
     def _show_bi_workspace(self) -> None:
+        from components.common.feature_code_store import is_tab_unlocked
+
+        if not is_tab_unlocked("bi"):
+            return
         workspace = self._ensure_bi_workspace()
         stack = getattr(self, "content_stack", None)
         if stack is not None and workspace is not None:
@@ -636,6 +653,10 @@ class MainWindow(AiPageMixin, WindowBase):
         self._catch_up_stale_theme_if_needed()
 
     def _show_test_mgmt_workspace(self) -> None:
+        from components.common.feature_code_store import is_test_mgmt_enabled
+
+        if not is_test_mgmt_enabled():
+            return
         workspace = self._ensure_test_mgmt_workspace()
         stack = getattr(self, "content_stack", None)
         if stack is not None and workspace is not None:
@@ -650,6 +671,10 @@ class MainWindow(AiPageMixin, WindowBase):
 
     def _ensure_test_mgmt_workspace(self):
         """Lazy-create TestMgmtWorkspace on first use."""
+        from components.common.feature_code_store import is_test_mgmt_enabled
+
+        if not is_test_mgmt_enabled():
+            return None
         workspace = getattr(self, "test_mgmt_workspace", None)
         if workspace is not None:
             return workspace

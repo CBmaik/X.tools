@@ -134,26 +134,35 @@ class Sidebar(QWidget):
         self.bi_icon.setCheckable(True)
         self.bi_icon.clicked.connect(self.event_manager.on_bi_icon_clicked)
 
-        # 测试管理入口
-        self.test_mgmt_icon = IconButton(
-            self.icon_container,
-            icon_path="creatives/test_mgmt.png",
-            style_category="button",
-            style_name="sidebar_icon",
-        )
-        self.test_mgmt_icon.setFixedSize(60, 60)
-        self.test_mgmt_icon.set_icon_size(48, 48)
-        self.test_mgmt_icon.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.test_mgmt_icon.setToolTip("测试管理")
-        self.test_mgmt_icon.setCheckable(True)
-        self.test_mgmt_icon.clicked.connect(self.event_manager.on_test_mgmt_icon_clicked)
+        # 测试管理入口（打包默认排除；源码运行或 --with-test-mgmt 时启用）
+        from components.common.feature_code_store import is_test_mgmt_enabled
+
+        self.test_mgmt_icon = None
+        if is_test_mgmt_enabled():
+            self.test_mgmt_icon = IconButton(
+                self.icon_container,
+                icon_path="creatives/test_mgmt.png",
+                style_category="button",
+                style_name="sidebar_icon",
+            )
+            self.test_mgmt_icon.setFixedSize(60, 60)
+            self.test_mgmt_icon.set_icon_size(48, 48)
+            self.test_mgmt_icon.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.test_mgmt_icon.setToolTip("测试管理")
+            self.test_mgmt_icon.setCheckable(True)
+            self.test_mgmt_icon.clicked.connect(
+                self.event_manager.on_test_mgmt_icon_clicked
+            )
 
         # 将图标按钮添加到统一图标布局
         self.icon_layout.addWidget(self.mqtt_icon, 0, Qt.AlignmentFlag.AlignCenter)
         self.icon_layout.addWidget(self.alm_icon, 0, Qt.AlignmentFlag.AlignCenter)
         self.icon_layout.addWidget(self.perf_icon, 0, Qt.AlignmentFlag.AlignCenter)
         self.icon_layout.addWidget(self.bi_icon, 0, Qt.AlignmentFlag.AlignCenter)
-        self.icon_layout.addWidget(self.test_mgmt_icon, 0, Qt.AlignmentFlag.AlignCenter)
+        if self.test_mgmt_icon is not None:
+            self.icon_layout.addWidget(
+                self.test_mgmt_icon, 0, Qt.AlignmentFlag.AlignCenter
+            )
         
         # 将统一图标容器添加到侧边栏布局，设置为垂直居中
         self.layout.addWidget(self.icon_container, 1, Qt.AlignmentFlag.AlignCenter)

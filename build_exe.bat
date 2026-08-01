@@ -11,12 +11,16 @@ set "SPEC_FILE=%PACK_DIR%\X.tools.spec"
 set "EXE_PATH=%DIST_DIR%\%APP_NAME%.exe"
 set "PERF_ZIP=%DIST_DIR%\pagePerformance-addon.zip"
 if not defined BUILD_PERF_ADDON set "BUILD_PERF_ADDON=0"
+rem Test management tab is omitted from release EXE by default (still available in source runs).
+if not defined INCLUDE_TEST_MGMT set "INCLUDE_TEST_MGMT=0"
 set "FORCE_ICON=0"
 
 :parse_args
 if "%~1"=="" goto args_done
 if /I "%~1"=="--force-icon" set "FORCE_ICON=1"
 if /I "%~1"=="--with-perf-addon" set "BUILD_PERF_ADDON=1"
+if /I "%~1"=="--with-test-mgmt" set "INCLUDE_TEST_MGMT=1"
+if /I "%~1"=="--without-test-mgmt" set "INCLUDE_TEST_MGMT=0"
 shift
 goto parse_args
 :args_done
@@ -84,6 +88,21 @@ if exist "creatives\X.tools.ico" (
 
 if not exist "%PACK_DIR%" mkdir "%PACK_DIR%"
 
+rem ---- Build-time feature flags (components.common.packaged_features) ----
+echo.
+if /I "%INCLUDE_TEST_MGMT%"=="1" (
+    echo   [OK]   INCLUDE_TEST_MGMT=1 ^(测试管理 tab 将打入 EXE^)
+) else (
+    set "INCLUDE_TEST_MGMT=0"
+    echo   [OK]   INCLUDE_TEST_MGMT=0 ^(打包排除测试管理 tab^)
+)
+python scripts\set_packaged_features.py --include-test-mgmt %INCLUDE_TEST_MGMT%
+if errorlevel 1 (
+    echo   [FAIL] Failed to write packaged_features.py
+    pause
+    exit /b 1
+)
+
 rem ---- Unlock previous EXE (WinError 32 if still running / locked) ----
 echo.
 echo   Preparing output path...
@@ -116,6 +135,9 @@ echo.
 python -m PyInstaller --noconfirm --clean --workpath "%BUILD_DIR%" --distpath "%DIST_DIR%" "%SPEC_FILE%"
 
 set "BUILD_EXIT=%ERRORLEVEL%"
+
+rem Always restore source-tree default so local runs keep 测试管理.
+python scripts\set_packaged_features.py --include-test-mgmt 1 >nul 2>&1
 echo.
 
 rem ---- [3/4] Verify ----
@@ -192,6 +214,7 @@ echo   3. Target PC needs Edge or Chrome installed ^(ALM browser login^)
 echo   4. First launch auto-creates config\ logs\ MessageBody\ data\
 echo.
 echo Tip: build_exe.bat --with-perf-addon   ^|  BUILD_PERF_ADDON=1
+echo      build_exe.bat --with-test-mgmt    ^|  INCLUDE_TEST_MGMT=1
 echo      build_exe.bat --force-icon
 echo.
 pause
