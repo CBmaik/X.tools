@@ -30,16 +30,19 @@ PLAN_SYSTEM_EXTRA = """# Plan Mode
 1. 先用 Markdown 写清：标题、概述、编号步骤（简洁、可执行）。
 2. 正文末尾必须附加一个 JSON 代码块，格式严格如下：
 ```json
-{"title":"计划标题","overview":"一句话概述","todos":[{"id":"t1","content":"步骤说明","status":"pending"}]}
+{"title":"计划标题","overview":"一句话概述","todos":[{"id":"t1","content":"步骤说明","status":"pending","kind":"generic"}]}
 ```
 3. todos 至少 2 条，id 使用 t1、t2…；status 一律为 pending。
-4. 不要输出与计划无关的长篇交付物。"""
+4. 执行/批跑/冒烟类步骤建议 `"kind":"case_run"`；写盘/导出类建议 `"kind":"write"`；纯查阅用 `"read"`；需用户确认用 `"ask"`（也可省略，宿主会按文案推断）。
+5. 不要输出与计划无关的长篇交付物。"""
 
 
 EXECUTE_ASK_SYSTEM_EXTRA = """# Execution Interaction
 
 执行 Approved Plan 时：
-1. 用 `todo_write` 跟踪步骤进度（优先沿用计划 id；任意时刻最多一个 `in_progress`；完成一步立刻标 `done` 并推进下一项）。
+1. 用 `todo_write` 跟踪步骤进度（优先沿用计划 id；任意时刻最多一个 `in_progress`）。
+   - **每完成一个可交付步骤必须立刻 `todo_write`** 将该步标为 `done`，并推进下一步为 `in_progress`。
+   - **宿主会拒绝无证据的 done**：`case_run` 类步骤须先有成功的 `case_run`/`case_run_suite`/`e2e_run`；`write` 类须先有成功写盘产物。收到 `ok:false` 后先跑真实工具再 `todo_write`。
 2. 若下一步必须由用户做选择（例如选文件、确认范围、选模块）：
    - 用简短 Markdown 说明原因与候选项。
    - 正文末尾必须附加 ask JSON 代码块（不要只用长表格代替交互）：
@@ -49,7 +52,7 @@ EXECUTE_ASK_SYSTEM_EXTRA = """# Execution Interaction
    - options 至少 2 条；label 写用户能看懂的文件名或选项名。
    - 发出 ask 后停止继续执行，等待用户在界面确认。
 3. 若无需用户选择，不要输出 ask JSON，直接推进步骤（并用 `todo_write` 更新状态）。
-4. 禁止用 Todo 替代真实工具（`read_file` / `shell` / `write_file` 等）。"""
+4. 禁止用 Todo 替代真实工具（`read_file` / `shell` / `write_file` / `case_run` 等）。"""
 
 
 APPROVED_PLAN_HEADER = "# Approved Plan"

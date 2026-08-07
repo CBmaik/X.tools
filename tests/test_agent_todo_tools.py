@@ -183,6 +183,7 @@ def test_todo_write_merge_and_persist(qapp, tmp_path: Path):
     assert controller.plan["todos"][1]["status"] == "in_progress"
     assert emitted and emitted[-1]["todos"][1]["status"] == "in_progress"
 
+    controller.persist_active_now()
     sid = controller.active_session_id
     assert sid
     loaded = controller._store.get_session(sid)
@@ -226,3 +227,125 @@ def test_plan_panel_execution_mode_readonly(qapp):
     before = panel.plan()
     panel._on_item_changed(panel._list.item(0))
     assert panel.plan() == before
+    assert "当前：B" in panel._hint.text()
+
+
+def test_infer_todo_kind_case_run():
+    from components.test_mgmt.test_mgmt_todo_gate import infer_todo_kind
+
+    assert infer_todo_kind("执行冒烟用例") == "case_run"
+    assert infer_todo_kind("打开百度并搜索", kind="case_run") == "case_run"
+    assert infer_todo_kind("生成用例表并导出") == "write"
+
+
+def test_todo_write_rejects_case_run_done_without_evidence(qapp, tmp_path: Path):
+    controller = _make_controller(tmp_path)
+    controller._plan = normalize_plan(
+        {
+            "title": "跑例",
+            "todos": [
+                {"id": "t1", "content": "执行冒烟用例", "status": "in_progress"},
+                {"id": "t2", "content": "汇总结果", "status": "pending"},
+            ],
+        }
+    )
+    controller._set_plan_phase("executing")
+    denied = controller.apply_todo_write(
+        {"merge": True, "todos": [{"id": "t1", "status": "done"}]}
+    )
+    assert denied["ok"] is False
+    assert "case_run" in str(denied.get("error") or "")
+    assert controller.plan["todos"][0]["status"] == "in_progress"
+    assert "case_run" in str(controller.plan.get("last_todo_error") or "")
+
+    controller._turn_exec_ok_tools = ["case_run"]
+    ok = controller.apply_todo_write(
+        {
+            "merge": True,
+            "todos": [
+                {"id": "t1", "status": "done"},
+                {"id": "t2", "status": "in_progress"},
+            ],
+        }
+    )
+    assert ok["ok"] is True
+    assert controller.plan["todos"][0]["status"] == "done"
+    assert "last_todo_error" not in (controller.plan or {})
+
+
+def test_todo_write_rejects_batch_done_without_tools(qapp, tmp_path: Path):
+    controller = _make_controller(tmp_path)
+    controller._plan = normalize_plan(SAMPLE_PLAN)
+    controller._set_plan_phase("executing")
+    denied = controller.apply_todo_write(
+        {
+            "merge": True,
+            "todos": [
+                {"id": "t1", "status": "done"},
+                {"id": "t2", "status": "done"},
+            ],
+        }
+    )
+    assert denied["ok"] is False
+    assert "多条" in str(denied.get("error") or "") or "禁止" in str(
+        denied.get("error") or ""
+    )
+
+
+def test_bg_todo_write_emits_plan_updated_when_foreground(qapp, tmp_path: Path):
+    from components.test_mgmt.test_mgmt_session_run import SessionRun
+
+    controller = _make_controller(tmp_path)
+    sid = controller.active_session_id
+    assert sid
+    session = controller._store.get_session(sid)
+    assert session is not None
+    session.plan = normalize_plan(SAMPLE_PLAN)
+    session.plan_phase = "executing"
+    controller._store.save_session(session)
+    controller._plan = session.plan
+    controller._set_plan_phase("executing")
+
+    run = SessionRun(session_id=sid)
+    controller._runs[sid] = run
+    emitted: list = []
+    controller.plan_updated.connect(emitted.append)
+
+    result = controller._apply_todo_write_background(
+        run,
+        {
+            "merge": True,
+            "todos": [
+                {"id": "t1", "status": "done"},
+                {"id": "t2", "status": "in_progress"},
+            ],
+        },
+    )
+    assert result["ok"] is True
+    assert emitted
+    assert emitted[-1]["todos"][0]["status"] == "done"
+    assert emitted[-1]["todos"][1]["status"] == "in_progress"
+
+
+def test_plan_panel_shows_todo_error_hint(qapp):
+    panel = TestMgmtPlanPanel()
+    panel.set_plan(
+        {
+            "title": "T",
+            "todos": [
+                {"id": "t1", "content": "执行冒烟用例", "status": "in_progress"},
+            ],
+            "last_todo_error": "t1 标为 done 前需成功调用 case_run。",
+        }
+    )
+    panel.set_execution_mode(True)
+    assert "todo_write 被拒" in panel._hint.text()
+    assert "case_run" in panel._hint.text()
+
+
+def test_timeline_todo_write_error_summary():
+    summary = format_tool_result_summary(
+        "todo_write",
+        {"ok": False, "error": "t1 标为 done 前需成功调用 case_run。"},
+    )
+    assert "case_run" in summary

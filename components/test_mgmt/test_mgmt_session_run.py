@@ -22,6 +22,9 @@ class SessionRun:
     agent_config: dict[str, Any] = field(default_factory=dict)
     tool_round: int = 0
     turn_artifact_paths: list[str] = field(default_factory=list)
+    turn_exec_tools: list[str] = field(default_factory=list)
+    turn_exec_ok_tools: list[str] = field(default_factory=list)
+    session_exec_ok_tools: list[str] = field(default_factory=list)
     submit_ctx: dict[str, Any] | None = None
     thinking_mode: bool = True
     attach_step_id: str | None = None
@@ -43,6 +46,8 @@ class SessionRun:
         self.agent_api_messages = []
         self.tool_round = 0
         self.turn_artifact_paths = []
+        self.turn_exec_tools = []
+        self.turn_exec_ok_tools = []
         self.attach_step_id = None
         self.prefetch_step_id = None
         self.awaiting_plan_result = False

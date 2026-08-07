@@ -22,11 +22,13 @@ from utils.theme_palette import is_app_dark, text_muted, text_primary
 
 def normalize_plan(raw: dict[str, Any] | None) -> dict[str, Any]:
     """规范化 plan 字典。"""
+    from components.test_mgmt.test_mgmt_todo_gate import enrich_todo
+
     data = raw if isinstance(raw, dict) else {}
     title = str(data.get("title") or "").strip() or "未命名计划"
     overview = str(data.get("overview") or "").strip()
     todos_raw = data.get("todos") if isinstance(data.get("todos"), list) else []
-    todos: list[dict[str, str]] = []
+    todos: list[dict[str, Any]] = []
     for i, item in enumerate(todos_raw):
         if not isinstance(item, dict):
             continue
@@ -37,7 +39,8 @@ def normalize_plan(raw: dict[str, Any] | None) -> dict[str, Any]:
         status = str(item.get("status") or "pending").strip().lower()
         if status not in {"pending", "in_progress", "done", "cancelled"}:
             status = "pending"
-        todos.append({"id": tid, "content": content, "status": status})
+        enriched = enrich_todo({**item, "id": tid, "content": content, "status": status})
+        todos.append(enriched)
     # 约定：最多一个 in_progress（保留最后一个）
     last_ip = None
     for t in todos:
@@ -45,7 +48,11 @@ def normalize_plan(raw: dict[str, Any] | None) -> dict[str, Any]:
             if last_ip is not None:
                 last_ip["status"] = "pending"
             last_ip = t
-    return {"title": title, "overview": overview, "todos": todos}
+    out: dict[str, Any] = {"title": title, "overview": overview, "todos": todos}
+    last_err = str(data.get("last_todo_error") or "").strip()
+    if last_err:
+        out["last_todo_error"] = last_err
+    return out
 
 
 def plan_progress_summary(plan: dict[str, Any] | None) -> str:
@@ -72,7 +79,7 @@ def merge_plan_todos(
     """按 id 合并或整表替换 todos，返回规范化 plan。"""
     current = normalize_plan(plan)
     incoming_raw = todos if isinstance(todos, list) else []
-    incoming: list[dict[str, str]] = []
+    incoming: list[dict[str, Any]] = []
     for i, item in enumerate(incoming_raw):
         if not isinstance(item, dict):
             continue
@@ -81,34 +88,42 @@ def merge_plan_todos(
         status = str(item.get("status") or "").strip().lower()
         if status and status not in {"pending", "in_progress", "done", "cancelled"}:
             status = "pending"
-        patch: dict[str, str] = {"id": tid}
+        patch: dict[str, Any] = {"id": tid}
         if content:
             patch["content"] = content
         if status:
             patch["status"] = status
+        for key in ("kind", "requires", "evidence"):
+            if key in item and item.get(key) is not None:
+                patch[key] = item.get(key)
         incoming.append(patch)
 
     if not merge:
         # 整表替换：要求每项有 content
-        replaced: list[dict[str, str]] = []
+        replaced: list[dict[str, Any]] = []
         for i, patch in enumerate(incoming):
             content = patch.get("content") or ""
             if not content:
                 continue
-            replaced.append(
-                {
-                    "id": patch["id"],
-                    "content": content,
-                    "status": patch.get("status") or "pending",
-                }
-            )
-        return normalize_plan(
+            row: dict[str, Any] = {
+                "id": patch["id"],
+                "content": content,
+                "status": patch.get("status") or "pending",
+            }
+            for key in ("kind", "requires", "evidence"):
+                if key in patch:
+                    row[key] = patch[key]
+            replaced.append(row)
+        out = normalize_plan(
             {
                 "title": current["title"],
                 "overview": current["overview"],
                 "todos": replaced,
             }
         )
+        if current.get("last_todo_error"):
+            out["last_todo_error"] = current["last_todo_error"]
+        return out
 
     by_id = {t["id"]: dict(t) for t in current["todos"]}
     order = [t["id"] for t in current["todos"]]
@@ -119,24 +134,34 @@ def merge_plan_todos(
                 by_id[tid]["content"] = patch["content"]
             if "status" in patch and patch["status"]:
                 by_id[tid]["status"] = patch["status"]
+            for key in ("kind", "requires", "evidence"):
+                if key in patch and patch.get(key) is not None:
+                    by_id[tid][key] = patch[key]
         else:
             content = patch.get("content") or ""
             if not content:
                 continue
-            by_id[tid] = {
+            row = {
                 "id": tid,
                 "content": content,
                 "status": patch.get("status") or "pending",
             }
+            for key in ("kind", "requires", "evidence"):
+                if key in patch:
+                    row[key] = patch[key]
+            by_id[tid] = row
             order.append(tid)
     merged = [by_id[tid] for tid in order if tid in by_id]
-    return normalize_plan(
+    out = normalize_plan(
         {
             "title": current["title"],
             "overview": current["overview"],
             "todos": merged,
         }
     )
+    if current.get("last_todo_error"):
+        out["last_todo_error"] = current["last_todo_error"]
+    return out
 
 
 class TestMgmtPlanPanel(QWidget):
@@ -252,7 +277,19 @@ class TestMgmtPlanPanel(QWidget):
         if not has:
             self._hint.setText("开启 Plan 并发送目标后，步骤将显示在此处。")
         elif self._execution_mode:
-            self._hint.setText(f"执行中 · {summary}。进度由 Agent 通过 todo_write 更新。")
+            in_prog = [
+                str(t.get("content") or t.get("id") or "")
+                for t in (self._plan.get("todos") or [])
+                if str(t.get("status") or "") == "in_progress"
+            ]
+            err = str(self._plan.get("last_todo_error") or "").strip()
+            base = f"执行中 · {summary}"
+            if in_prog:
+                base += f" · 当前：{in_prog[0]}"
+            if err:
+                self._hint.setText(f"{base}。todo_write 被拒：{err}")
+            else:
+                self._hint.setText(f"{base}。进度由 Agent 通过 todo_write 更新。")
         else:
             self._hint.setText("审阅步骤后点击「开始执行」。")
 

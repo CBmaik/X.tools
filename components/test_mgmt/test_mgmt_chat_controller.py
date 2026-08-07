@@ -185,6 +185,9 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
         self._tool_round = 0
         self._thinking_mode = True
         self._turn_artifact_paths: list[str] = []
+        self._turn_exec_tools: list[str] = []
+        self._turn_exec_ok_tools: list[str] = []
+        self._session_exec_ok_tools: list[str] = []
         self._ask_mode = False
         self._agent_mode = "agent"  # agent | ask | plan
         self._last_prefetch_chars = 0
@@ -425,6 +428,8 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
 
     def apply_todo_write(self, args: dict[str, Any] | None) -> dict[str, Any]:
         """Agent todo_write：仅执行期/追问期可改 todos，并回写 session。"""
+        from components.test_mgmt.test_mgmt_todo_gate import validate_todo_write
+
         phase = str(self._plan_phase or "")
         if phase not in {"executing", "awaiting_choice"}:
             return {
@@ -439,8 +444,43 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
         if not isinstance(todos_arg, list):
             return {"ok": False, "error": "todo_write 需要 arguments.todos 为数组。"}
         merge = bool(payload.get("merge", True))
+        sid = str(self._session_id or "")
+        run = self._runs.get(sid) if sid else None
+        turn_ok = list(getattr(self, "_turn_exec_ok_tools", None) or [])
+        if run is not None:
+            for t in getattr(run, "turn_exec_ok_tools", None) or []:
+                if t and t not in turn_ok:
+                    turn_ok.append(t)
+        session_ok = list(getattr(self, "_session_exec_ok_tools", None) or [])
+        if run is not None:
+            for t in getattr(run, "session_exec_ok_tools", None) or []:
+                if t and t not in session_ok:
+                    session_ok.append(t)
+        artifacts = list(getattr(self, "_turn_artifact_paths", None) or [])
+        if run is not None:
+            for p in getattr(run, "turn_artifact_paths", None) or []:
+                if p and p not in artifacts:
+                    artifacts.append(p)
+        accepted, errors = validate_todo_write(
+            self._plan,
+            todos_arg,
+            merge=merge,
+            turn_exec_ok_tools=turn_ok,
+            turn_artifact_paths=artifacts,
+            session_exec_ok_tools=session_ok,
+        )
+        if accepted is None:
+            err = "；".join(errors) if errors else "todo_write 被宿主拒绝"
+            plan = dict(self._plan or {}) if isinstance(self._plan, dict) else {}
+            plan["last_todo_error"] = err
+            self._plan = normalize_plan(plan)
+            self.plan_updated.emit(self._plan)
+            self._persist_active()
+            return {"ok": False, "error": err}
         try:
-            self._plan = merge_plan_todos(self._plan, todos_arg, merge=merge)
+            self._plan = merge_plan_todos(self._plan, accepted, merge=merge)
+            if isinstance(self._plan, dict):
+                self._plan.pop("last_todo_error", None)
         except Exception as exc:
             return {"ok": False, "error": f"todo_write 合并失败: {exc}"}
         summary = plan_progress_summary(self._plan)
@@ -455,6 +495,11 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
     def clear_plan(self) -> None:
         if self._busy:
             return
+        self._session_exec_ok_tools = []
+        sid_clr = str(self._session_id or "")
+        run_clr = self._runs.get(sid_clr) if sid_clr else None
+        if run_clr is not None:
+            run_clr.session_exec_ok_tools = []
         self._plan = None
         self._pending_ask = None
         self._awaiting_plan_result = False
@@ -498,6 +543,11 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
         self._pending_ask = None
         self.set_agent_mode("agent")
         self._set_plan_phase("executing")
+        self._session_exec_ok_tools = []
+        sid_exec = str(self._session_id or "")
+        run_exec = self._runs.get(sid_exec) if sid_exec else None
+        if run_exec is not None:
+            run_exec.session_exec_ok_tools = []
         self.plan_updated.emit(self._plan)
         self._execute_submit = True
         prompt = self.EXECUTE_PLAN_PROMPT
@@ -1796,6 +1846,8 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
             self._answer_started = False
             self._tool_round = 0
             self._turn_artifact_paths = []
+            self._turn_exec_tools = []
+            self._turn_exec_ok_tools = []
             self._agent_api_messages = list(request_messages)
             self._agent_config = dict(config)
             self._thinking_mode = thinking_mode
@@ -2545,28 +2597,61 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
     def _apply_todo_write_background(
         self, run: SessionRun, args: dict[str, Any]
     ) -> dict[str, Any]:
+        from components.test_mgmt.test_mgmt_todo_gate import validate_todo_write
+
         session = self._store.get_session(run.session_id)
         if session is None:
             return {"ok": False, "tool": "todo_write", "error": "会话不存在"}
+        phase = str(session.plan_phase or "")
+        if phase not in {"executing", "awaiting_choice"}:
+            return {
+                "ok": False,
+                "tool": "todo_write",
+                "error": (
+                    f"todo_write 仅在 plan_phase=executing|awaiting_choice 可用，"
+                    f"当前为 {phase or 'idle'}。"
+                ),
+            }
         todos_arg = args.get("todos") if isinstance(args, dict) else None
         merge = bool(args.get("merge", True)) if isinstance(args, dict) else True
+        base_plan = session.plan if isinstance(session.plan, dict) else None
+        accepted, errors = validate_todo_write(
+            base_plan,
+            todos_arg,
+            merge=merge,
+            turn_exec_ok_tools=list(getattr(run, "turn_exec_ok_tools", None) or []),
+            turn_artifact_paths=list(getattr(run, "turn_artifact_paths", None) or []),
+            session_exec_ok_tools=list(
+                getattr(run, "session_exec_ok_tools", None) or []
+            ),
+        )
+        if accepted is None:
+            err = "；".join(errors) if errors else "todo_write 被宿主拒绝"
+            plan = dict(base_plan or {})
+            plan["last_todo_error"] = err
+            session.plan = normalize_plan(plan)
+            self._store.save_session(session)
+            if str(run.session_id) == str(self._session_id or ""):
+                self._plan = session.plan
+                self.plan_updated.emit(self._plan)
+            return {"ok": False, "tool": "todo_write", "error": err}
         try:
-            plan = merge_plan_todos(
-                session.plan if isinstance(session.plan, dict) else None,
-                todos_arg,
-                merge=merge,
-            )
+            plan = merge_plan_todos(base_plan, accepted, merge=merge)
+            if isinstance(plan, dict):
+                plan.pop("last_todo_error", None)
         except Exception as exc:
             return {"ok": False, "tool": "todo_write", "error": f"todo_write 失败: {exc}"}
         session.plan = plan
         self._store.save_session(session)
+        if str(run.session_id) == str(self._session_id or ""):
+            self._plan = plan
+            self.plan_updated.emit(plan)
         return {
             "ok": True,
             "tool": "todo_write",
             "summary": plan_progress_summary(plan),
             "todos": list((plan or {}).get("todos") or []),
         }
-
     def _continue_after_truncated_tool_call_background(
         self, run: SessionRun, content: str
     ) -> bool:
@@ -2781,6 +2866,8 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
         self._agent_api_messages = []
         self._tool_round = 0
         self._turn_artifact_paths = []
+        self._turn_exec_tools = []
+        self._turn_exec_ok_tools = []
         sid = self._session_id or ""
         if sid:
             self._set_session_busy(sid, False)
@@ -2793,6 +2880,8 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
         paths = list(self._turn_artifact_paths)
         self._transcript.end_assistant(artifact_paths=paths or None)
         self._turn_artifact_paths = []
+        self._turn_exec_tools = []
+        self._turn_exec_ok_tools = []
         self._transcript.clear_turn_status()
 
     def _continue_after_malformed_tool_call(self, content: str) -> bool:
@@ -3159,6 +3248,14 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
                 except Exception:
                     pass
 
+            if tool_name in {"case_run", "case_run_suite", "e2e_run"}:
+                if tool_name not in self._turn_exec_tools:
+                    self._turn_exec_tools.append(tool_name)
+                if result.get("ok"):
+                    if tool_name not in self._turn_exec_ok_tools:
+                        self._turn_exec_ok_tools.append(tool_name)
+                    if tool_name not in self._session_exec_ok_tools:
+                        self._session_exec_ok_tools.append(tool_name)
             if tool_name == "e2e_run" and result.get("ok"):
                 path = str(result.get("path") or "").strip()
                 if path:
@@ -3355,6 +3452,8 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
             self._agent_api_messages = []
             self._tool_round = 0
             self._turn_artifact_paths = []
+            self._turn_exec_tools = []
+            self._turn_exec_ok_tools = []
             self._transcript.clear_turn_status()
             sid = self._session_id or ""
             if sid:
@@ -3485,6 +3584,8 @@ class TestMgmtChatController(ChatSessionRuntimeMixin, QObject):
         self._agent_api_messages = []
         self._tool_round = 0
         self._turn_artifact_paths = []
+        self._turn_exec_tools = []
+        self._turn_exec_ok_tools = []
         sid = self._session_id or ""
         if sid:
             self._set_session_busy(sid, False)

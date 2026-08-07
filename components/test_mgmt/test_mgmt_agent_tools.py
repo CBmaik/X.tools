@@ -253,7 +253,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
             },
             ["todos"],
         ),
-        "prompt": '`todo_write` — 更新执行进度。arguments: `{"merge":true,"todos":[{"id":"t1","status":"in_progress"}]}`（仅执行期）',
+        "prompt": '`todo_write` — 更新执行进度。arguments: `{"merge":true,"todos":[{"id":"t1","status":"in_progress"}]}`（仅执行期）。`case_run`/`write` 类步骤须先有对应成功工具结果再标 `done`，否则宿主返回 ok:false',
     },
     {
         "name": "read_lints",
@@ -672,7 +672,7 @@ def _build_tools_system_extra() -> str:
 - **iframe**：同域可用 `frame_selector`；跨域会返回「跨域 iframe 不可访问」。
 - **正式回归 E2E**：先 `browser_*` 探索 → `e2e_from_trace` 固化 → `e2e_run`；产物写入 `output/e2e/`。
 - 联网工具已由宿主内置；失败时如实说明，禁止让用户去「启用联网搜索插件」。
-- **执行 Approved Plan 时**：用 `todo_write` 跟踪进度；最多一个 `in_progress`。
+- **执行 Approved Plan 时**：用 `todo_write` 跟踪进度；最多一个 `in_progress`。宿主会拒绝无证据的 `done`（执行类须先有成功 `case_run`/`case_run_suite`/`e2e_run`；写盘类须先有成功写盘）。收到拒绝后先跑真实工具再 `todo_write`。
 - **勿调用 `task`**：子任务 Agent 尚未启用。
 - **必须**输出完整闭合的 `</tool_call>`。
 - `write_workbook` 单次 rows 建议不超过 40 行。

@@ -33,3 +33,7 @@ metadata:
 ## 边界
 
 Ask 模式禁止交互类 `browser_*` 写操作与 `e2e_run` / `e2e_from_trace`。参数细节勿在本 Skill 复述，一律以 `AGENT_TOOLS_SYSTEM_EXTRA` 为准。
+
+## Plan 进度绑定
+
+- 执行步骤完成后，先确保真实执行工具成功回传，再 `todo_write` 将该步标 `done`；宿主会拒绝无证据的 done。
